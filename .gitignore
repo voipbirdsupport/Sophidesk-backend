@@ -1,0 +1,24 @@
+# Build files
+/target/
+*.log
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# IDE
+.idea/
+.vscode/
+
+# Local configuration
+application-local.properties
+application-local.yml
+src/main/resources/application-local.properties
+src/main/resources/application-local.yml
+
+# Secrets
+*.pem
+*.key
+*.p12
+*.pfx

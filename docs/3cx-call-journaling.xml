@@ -1,0 +1,91 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<Crm Country="AE"
+     Name="SophideskV27" Version="27" SupportsEmojis="false" SupportsTranscription="false" ListPageSize="0">
+    <Number Prefix="AsIs" MaxLength=""/>
+    <Connection MaxConcurrentRequests="4"/>
+    <Parameters>
+        <Parameter Name="OmniBaseUrl" Type="String" Parent="General Configuration" Editor="String"
+                   Title="Sophidesk API base URL (HTTP or HTTPS, no trailing slash):" Validation="" Default=""
+                   ListValues="" RequestUrl="" RequestUrlParameters="" ResponseScenario=""/>
+        <Parameter Name="OmniIntegrationId" Type="String" Parent="General Configuration" Editor="String"
+                   Title="Integration UUID:" Validation="" Default="" ListValues="" RequestUrl=""
+                   RequestUrlParameters="" ResponseScenario=""/>
+        <Parameter Name="OmniWebhookKey" Type="Password" Parent="General Configuration" Editor="String"
+                   Title="Integration webhook key:" Validation="" Default="" ListValues="" RequestUrl=""
+                   RequestUrlParameters="" ResponseScenario=""/>
+        <Parameter Name="ReportCallEnabled" Type="Boolean" Parent="" Editor="String" Title="Enable Call Journaling"
+                   Validation="" Default="False" ListValues="" RequestUrl="" RequestUrlParameters=""
+                   ResponseScenario=""/>
+        <Parameter Name="JournalInbound" Type="Boolean" Parent="ReportCallEnabled" Editor="String"
+                   Title="Journal answered inbound calls" Validation="" Default="True" ListValues="" RequestUrl=""
+                   RequestUrlParameters="" ResponseScenario=""/>
+        <Parameter Name="JournalMissed" Type="Boolean" Parent="ReportCallEnabled" Editor="String"
+                   Title="Journal missed inbound calls" Validation="" Default="True" ListValues="" RequestUrl=""
+                   RequestUrlParameters="" ResponseScenario=""/>
+        <Parameter Name="JournalOutbound" Type="Boolean" Parent="ReportCallEnabled" Editor="String"
+                   Title="Journal answered outbound calls" Validation="" Default="True" ListValues="" RequestUrl=""
+                   RequestUrlParameters="" ResponseScenario=""/>
+        <Parameter Name="JournalNotanswered" Type="Boolean" Parent="ReportCallEnabled" Editor="String"
+                   Title="Journal unanswered outbound calls" Validation="" Default="True" ListValues="" RequestUrl=""
+                   RequestUrlParameters="" ResponseScenario=""/>
+    </Parameters>
+    <Authentication Type="No" DefaultExpiration="3600" StoreAllValues="true"/>
+    <Scenarios>
+        <!-- Read-only phone lookup: do not create tickets during contact lookup. -->
+        <Scenario Id="" Type="REST" EntityId="" EntityOrder="">
+            <Request
+                    SkipIf="[IIf([OmniBaseUrl]==&quot;&quot;,True,[IIf([OmniIntegrationId]==&quot;&quot;,True,[IIf([OmniWebhookKey]==&quot;&quot;,True,[IIf([Number]==&quot;&quot;,True,False)])])])]"
+                    Url="[OmniBaseUrl]/api/v1/webhooks/3cx/[OmniIntegrationId]/lookup" MessagePasses="0"
+                    Message="{^^number^^:^^[Number]^^}" RequestContentType="application/json" RequestEncoding="Json"
+                    RequestType="Post" ResponseType="Json">
+                <Headers>
+                    <Value Key="Accept" If="" SkipIf="" Passes="0" Type="String">application/json</Value>
+                    <Value Key="X-Integration-Key" If="" SkipIf="" Passes="0" Type="String">[OmniWebhookKey]</Value>
+                </Headers>
+                <QueryParams/>
+                <Values/>
+            </Request>
+            <Rules>
+                <Rule Type="Any" Ethalon="">contactId</Rule>
+            </Rules>
+            <Variables>
+                <Variable Name="OmniContactId" LookupValue="" Path="contactId" Skip="0" IsArray="false">
+                    <Filter/>
+                </Variable>
+                <Variable Name="OmniContactName" LookupValue="" Path="name" Skip="0" IsArray="false">
+                    <Filter/>
+                </Variable>
+                <Variable Name="OmniContactUrl" LookupValue="" Path="contactUrl" Skip="0" IsArray="false">
+                    <Filter/>
+                </Variable>
+            </Variables>
+            <Outputs AllowEmpty="false">
+                <Output Type="ContactUrl" Passes="0" Value="[OmniContactUrl]"/>
+                <Output Type="FirstName" Passes="0" Value="[OmniContactName]"/>
+                <Output Type="PhoneMobile" Passes="0" Value="[Number]"/>
+                <Output Type="EntityId" Passes="0" Value="[OmniContactId]"/>
+                <Output Type="EntityType" Passes="0" Value="Contact"/>
+            </Outputs>
+        </Scenario>
+        <!-- Calls only. Retain the four YAxis-style journaling controls; normalize duration for Sophidesk V1.9. -->
+        <Scenario Id="ReportCall" Type="REST" EntityId="" EntityOrder="">
+            <Request
+                    SkipIf="[IIf([ReportCallEnabled]!=True,True,[IIf([OmniBaseUrl]==&quot;&quot;,True,[IIf([OmniIntegrationId]==&quot;&quot;,True,[IIf([OmniWebhookKey]==&quot;&quot;,True,[IIf([Number]==&quot;&quot;,True,[IIf([CallType]==Inbound,[IIf([JournalInbound]==True,False,True)],[IIf([CallType]==Outbound,[IIf([JournalOutbound]==True,False,True)],[IIf([CallType]==Missed,[IIf([JournalMissed]==True,False,True)],[IIf([CallType]==Notanswered,[IIf([JournalNotanswered]==True,False,True)],True)])])])])])])])])]"
+                    Url="[OmniBaseUrl]/api/v1/webhooks/3cx/[OmniIntegrationId]/calls" MessagePasses="0"
+                    Message="{&#10;  ^^callType^^:^^[CallType]^^,&#10;  ^^number^^:^^[Number]^^,&#10;  ^^agent^^:^^[Agent]^^,&#10;  ^^queueExtension^^:^^[QueueExtension]^^,&#10;  ^^startTimeMillis^^:[CallStartTimeUTCMillis],&#10;  ^^endTimeMillis^^:[CallEndTimeUTCMillis],&#10;  ^^duration^^:^^[JournalDuration]^^&#10;}"
+                    RequestContentType="application/json" RequestEncoding="Json" RequestType="Post" ResponseType="Json">
+                <Headers>
+                    <Value Key="Accept" If="" SkipIf="" Passes="0" Type="String">application/json</Value>
+                    <Value Key="X-Integration-Key" If="" SkipIf="" Passes="0" Type="String">[OmniWebhookKey]</Value>
+                </Headers>
+                <QueryParams/>
+                <Values>
+                    <!-- Unanswered calls have zero talk time. Format answered TimeSpan values without fractional seconds. -->
+                    <Value Key="JournalDuration" If="" SkipIf="" Passes="0" Type="String">
+                        [IIf([CallType]==Missed,"00:00:00",[IIf([CallType]==Notanswered,"00:00:00",[[DurationTimespan].ToString("hh':'mm':'ss")])])]
+                    </Value>
+                </Values>
+            </Request>
+        </Scenario>
+    </Scenarios>
+</Crm>
