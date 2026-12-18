@@ -7,21 +7,17 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-/**
- * A provider lookup can improve routing, but must never be required to import mail.
- */
+/** A provider lookup can improve routing, but must never be required to import mail. */
 @Component
 public class EmailIdentityWorker {
     private static final Logger log = LoggerFactory.getLogger(EmailIdentityWorker.class);
     private final AliSonsClient aliSons;
     private final EmailIdentityService service;
-
     public EmailIdentityWorker(AliSonsClient aliSons, EmailIdentityService service) {
         this.aliSons = aliSons;
         this.service = service;
     }
-
-    @Scheduled(fixedDelayString = "${app.email.identity-poll-ms:2000}")
+    @Scheduled(fixedDelayString="${app.email.identity-poll-ms:2000}")
     public void poll() {
         service.claim().ifPresent(c -> {
             EmailResult identity = null;

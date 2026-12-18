@@ -15,9 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
 
-/**
- * Read-only CRM screen-pop lookup. ReportCall owns all call ingestion.
- */
+/** Read-only CRM screen-pop lookup. ReportCall owns all call ingestion. */
 @Service
 @RequiredArgsConstructor
 public class ThreeCxContactService {

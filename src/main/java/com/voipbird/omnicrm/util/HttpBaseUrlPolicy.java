@@ -2,12 +2,9 @@ package com.voipbird.omnicrm.util;
 
 import java.net.URI;
 
-/**
- * HTTP is explicitly permitted only for a configured PBX CRM portal on a trusted LAN.
- */
+/** HTTP is explicitly permitted only for a configured PBX CRM portal on a trusted LAN. */
 public final class HttpBaseUrlPolicy {
-    private HttpBaseUrlPolicy() {
-    }
+    private HttpBaseUrlPolicy() {}
 
     public static boolean isValid(String base, boolean allowHttp) {
         if (base == null || base.isBlank()) return false;

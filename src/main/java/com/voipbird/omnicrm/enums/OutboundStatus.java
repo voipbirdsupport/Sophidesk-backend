@@ -1,3 +1,2 @@
 package com.voipbird.omnicrm.enums;
-
-public enum OutboundStatus {QUEUED, SENDING, SENT, FAILED, UNKNOWN}
+public enum OutboundStatus { QUEUED, SENDING, SENT, FAILED, UNKNOWN }
