@@ -11,7 +11,7 @@ import java.math.*;
 import java.util.*;
 
 final class SalesPdf {
-    private static final Color INK=new Color(26,47,70), BLUE=new Color(13,96,132);
+    private static final Color INK=new Color(26,47,70), BLUE=new Color(0,44,102);
     private final BaseFont face;
     private final Document page=new Document(PageSize.A4,36,36,40,40);
 

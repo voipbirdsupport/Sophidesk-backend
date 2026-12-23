@@ -63,8 +63,10 @@ public class SalesEmailController {
         var prepared=mail.prepare(config,request,number,new SalesPdf().render(saved,number,invoice));
         // Serialize sends and edits of this revision. Consume the version even for an ambiguous response.
         var result=tx.execute(status->{
-            String table=invoice?"sales_invoices":"sales_estimates";
-            if(db.update("UPDATE "+table+" SET version=version+1,updated_at=now() WHERE id=? AND version=?",id,request.version())!=1)
+            String reserve=invoice?
+                "UPDATE sales_invoices SET version=version+1,updated_at=now() WHERE id=? AND version=?":
+                "UPDATE sales_estimates SET version=version+1,updated_at=now() WHERE id=? AND version=?";
+            if(db.update(reserve,id,request.version())!=1)
                 throw stale();
             var outcome=prepared.send();
             if(outcome==SalesMailer.Result.ACCEPTED){

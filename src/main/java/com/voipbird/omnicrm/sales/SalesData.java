@@ -13,7 +13,7 @@ public final class SalesData {
     public record Customer(
         @NotBlank @Size(max=160) String name, @NotNull @Pattern(regexp="Business|Individual") String type,
         @Size(max=160) String company, @Email @Size(max=254) String email, @Size(max=40) String phone,
-        @NotNull @Pattern(regexp="AED|USD|PKR") String currency,
+        @NotNull @Pattern(regexp="AED|USD|INR|PKR") String currency,
         @NotNull @Digits(integer=12,fraction=2) BigDecimal balance,
         @NotNull @Size(max=80) Map<@NotBlank @Size(max=50) String,@NotNull @Size(max=2000) String> fields,
         @NotNull @Size(max=30) List<@NotNull @Size(max=10) Map<@NotBlank @Size(max=40) String,@NotNull @Size(max=254) String>> contacts
@@ -35,7 +35,7 @@ public final class SalesData {
         @NotBlank @Size(max=160) String name, @Size(max=800) String address,
         @Size(max=60) String trn, @Size(max=254) @Email String email, @Size(max=50) String phone,
         @Size(max=150) String bank, @Size(max=160) String beneficiary, @Size(max=80) String account,
-        @Size(max=50) String iban, @Size(max=30) String swift, @Pattern(regexp="AED|USD|PKR") String currency,
+        @Size(max=50) String iban, @Size(max=30) String swift, @Pattern(regexp="AED|USD|INR|PKR") String currency,
         @Size(max=3000) String terms, @Size(max=350000) String logo
     ) {
         public void validateLogo() {
@@ -73,7 +73,7 @@ public final class SalesData {
         @NotNull UUID customerId, @NotNull LocalDate date, LocalDate expiry,
         @Size(max=100) String reference, @Size(max=160) String salesperson, @Size(max=160) String project,
         @Size(max=400) String subject, @Size(max=3000) String notes, @Size(max=3000) String terms,
-        @NotNull @Pattern(regexp="AED|USD|PKR") String currency, boolean inclusive,
+        @NotNull @Pattern(regexp="AED|USD|INR|PKR") String currency, boolean inclusive,
         @NotEmpty @Size(max=100) List<@NotNull @Valid Line> lines
     ) {
         public BigDecimal total() {

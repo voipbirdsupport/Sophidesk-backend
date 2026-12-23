@@ -8,7 +8,7 @@ import java.math.BigDecimal;
 @Table(name = "inventory_items")
 @Getter
 public class InventoryItem extends BaseEntity {
-    public enum Currency { AED, USD, PKR }
+    public enum Currency { AED, USD, INR, PKR }
 
     @Column(nullable = false, length = 160)
     private String product;

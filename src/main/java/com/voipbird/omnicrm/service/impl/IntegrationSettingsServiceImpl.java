@@ -49,7 +49,11 @@ public class IntegrationSettingsServiceImpl implements IntegrationSettingsServic
     }
     @Transactional public Rotated rotate(UUID id,Rotate r){var x=requireLocked(id);if(x.getVersion()!=r.version())throw ApiException.conflict("Record changed; reload before updating");if(x.getProvider().channel()==null)throw ApiException.bad("This integration has no inbound webhook key");String key=Hashing.randomToken();x.setWebhookKeyHash(Hashing.sha256(key));x.touch();repository.flush();audit.record("ROTATE_WEBHOOK_KEY","INTEGRATION",id);return new Rotated(id,key,x.getVersion());}
     // Disable and erase credentials rather than destroy the integration identity or its historical source key.
-    @Transactional public void delete(UUID id){var x=requireLocked(id);x.setActive(false);x.getCredentials().clear();x.getSettings().clear();if(x.getProvider().channel()!=null)x.setWebhookKeyHash(Hashing.sha256(Hashing.randomToken()));x.touch();repository.flush();audit.record("DEACTIVATE_AND_CLEAR","INTEGRATION",id);}
+    @Transactional public void delete(UUID id){var x=requireLocked(id);
+        jdbc.update("DELETE FROM ai_prompts WHERE integration_id=?",id);
+        x.setArchived(true);
+        x.setName("Archived "+id);
+        x.setActive(false);x.getCredentials().clear();x.getSettings().clear();if(x.getProvider().channel()!=null)x.setWebhookKeyHash(Hashing.sha256(Hashing.randomToken()));x.touch();repository.flush();audit.record("DEACTIVATE_AND_CLEAR","INTEGRATION",id);}
     private void encrypt(IntegrationConfig x,Map<String,String> values){values.forEach((k,v)->x.getCredentials().put(k,cipher.encrypt(v,x.getId()+":"+k)));}
     private IntegrationConfig requireLocked(UUID id){return repository.findLockedById(id).orElseThrow(()->ApiException.notFound("Integration"));}
     private IntegrationConfig require(UUID id){return repository.findById(id).orElseThrow(()->ApiException.notFound("Integration"));}

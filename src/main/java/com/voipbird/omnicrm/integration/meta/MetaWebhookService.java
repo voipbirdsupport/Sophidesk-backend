@@ -23,6 +23,7 @@ public class MetaWebhookService {
     private final ProviderConfigService configs;
     private final CommunicationIngestService ingest;
     private final JdbcTemplate jdbc;
+    private final AssistantQueue assistant;
     private final com.voipbird.omnicrm.service.impl.WhatsAppBotService bot;
     private final com.voipbird.omnicrm.repository.WhatsAppMediaRepository media;
     private final JsonMapper json=JsonMapper.builder().build();
@@ -74,7 +75,7 @@ public class MetaWebhookService {
         if(sender.length()>250||id.length()>4096)throw ApiException.bad("Invalid provider identifier");
         var incoming=new IncomingCommunication("INTEGRATION:"+c.id(),"meta:"+Hashing.sha256(id),c.departmentId(),c.provider().channel(),
             c.provider().name()+" incoming message",phone,null,sender,"WHATSAPP_INBOUND",sender,c.setting("phoneNumberId"),clip(body,16000),null,null,null,occurred);
-        if(!bot.inbound(c,incoming,"text".equals(kind)))ingest.ingest(incoming);
+        if(!assistant.accept(c,incoming,"text".equals(kind))&&!bot.inbound(c,incoming,"text".equals(kind)))ingest.ingest(incoming);
         if(Set.of("image","document").contains(kind)){
             var mdata=m.path(kind);String mediaId=text(mdata,"id"),mime=text(mdata,"mime_type");
             if(mediaId.matches("[0-9]{1,100}")&&WhatsAppMediaTypes.supported(mime)){

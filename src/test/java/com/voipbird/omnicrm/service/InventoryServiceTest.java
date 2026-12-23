@@ -13,7 +13,7 @@ import static org.mockito.Mockito.*;
 
 class InventoryServiceTest {
     @ParameterizedTest
-    @ValueSource(strings = {"AED", "USD", "PKR"})
+    @ValueSource(strings = {"AED", "USD", "INR", "PKR"})
     void createsAndAuditsEachCurrency(String currency) {
         var repo = mock(InventoryItemRepository.class);
         var audit = mock(AuditService.class);

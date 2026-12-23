@@ -11,7 +11,7 @@ public final class InventoryDtos {
 
     public record CreateItem(
         @NotBlank @Size(max = 160) String product,
-        @NotNull @Pattern(regexp = "AED|USD|PKR") String currency,
+        @NotNull @Pattern(regexp = "AED|USD|INR|PKR") String currency,
         @NotNull @DecimalMin("0") @Digits(integer = 12, fraction = 2) BigDecimal rate
     ) {}
 

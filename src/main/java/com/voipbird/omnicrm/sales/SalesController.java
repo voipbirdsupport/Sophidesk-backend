@@ -85,7 +85,7 @@ public class SalesController {
     @GetMapping("/estimates")
     public List<?> estimates() {
         return db.queryForList("""
-            SELECT id,serial_no AS number,document->>'date' AS date,document->>'reference' AS reference,
+            SELECT id,version,serial_no AS number,document->>'date' AS date,document->>'reference' AS reference,
             billing->>'name' AS customer,status,(SELECT i.id FROM sales_invoices i WHERE i.estimate_id=sales_estimates.id) AS invoice,document->>'currency' AS currency,total::text AS amount
             FROM sales_estimates ORDER BY serial_no DESC
             """);
@@ -138,7 +138,7 @@ public class SalesController {
     @GetMapping("/invoices")
     public List<?> invoices() {
         return db.queryForList("""
-            SELECT id,serial_no AS number,issued::text AS date,due::text AS due,
+            SELECT id,version,serial_no AS number,estimate_id AS source,issued::text AS date,due::text AS due,
               document->>'reference' AS reference,billing->>'name' AS customer,
               document->>'currency' AS currency,total::text AS amount,(total-paid)::text AS balance,sent,
               (SELECT max(paid_on)::text FROM sales_payments WHERE invoice_id=i.id) AS settled
@@ -227,5 +227,44 @@ public class SalesController {
         db.update("INSERT INTO sales_payments(invoice_id,amount,paid_on,method,reference) VALUES (?,?,?,?,?)",
             id,payment.amount(),payment.date(),payment.method(),payment.reference());
         audit.record("RECORD_PAYMENT","INVOICE",id);
+    }
+
+    @DeleteMapping("/{kind:customers|estimates|invoices}/{id}")
+    @Transactional
+    @PreAuthorize("hasRole('SUPER_ADMIN') or (hasAuthority('SALES_DOCUMENTS:READ') and hasAuthority('SALES_DOCUMENTS:DELETE'))")
+    public void remove(@PathVariable String kind,@PathVariable UUID id,@RequestParam long version) {
+        String sql=switch(kind){
+            case "customers" -> """
+                DELETE FROM sales_customers c WHERE id=? AND version=?
+                AND NOT EXISTS(SELECT 1 FROM sales_estimates WHERE customer_id=c.id)
+                AND NOT EXISTS(SELECT 1 FROM sales_invoices WHERE customer_id=c.id)
+                """;
+            case "estimates" -> "DELETE FROM sales_estimates WHERE id=? AND version=? AND status='DRAFT'";
+            case "invoices" -> "DELETE FROM sales_invoices WHERE id=? AND version=? AND NOT sent AND paid=0 AND estimate_id IS NULL";
+            default -> throw ApiException.bad("Invalid record");
+        };
+        if(db.update(sql,id,version)!=1)throw ApiException.conflict("This record changed, is linked or has been issued. Refresh and check its history.");
+        audit.record("DELETE",kind.toUpperCase(Locale.ROOT),id);
+    }
+
+    @GetMapping("/lookup/customers")
+    public List<?> findCustomer(@RequestParam @Size(max=160) String search){
+        return db.queryForList("""
+            SELECT id,profile->>'name' AS name,profile->>'email' AS email,profile->>'company' AS company,
+                   profile->>'currency' AS currency FROM sales_customers
+            WHERE position(lower(?) in lower(concat_ws(' ',profile->>'name',profile->>'company',profile->>'email',
+                profile->>'phone',profile->'fields'->>'mobile',profile->'fields'->>'arabic')))>0
+            ORDER BY starts_with(lower(profile->>'name'),lower(?)) DESC, updated_at DESC,id LIMIT 20
+            """,search.strip(),search.strip());
+    }
+
+    @GetMapping("/lookup/items")
+    @PreAuthorize("hasRole('SUPER_ADMIN') or (hasAuthority('SALES_DOCUMENTS:READ') and hasAuthority('INVENTORY:READ'))")
+    public List<?> findItem(@RequestParam @Size(max=160) String search,@RequestParam @Pattern(regexp="AED|USD|INR|PKR") String currency){
+        return db.queryForList("""
+            SELECT id,product,rate::text AS rate,currency FROM inventory_items
+            WHERE currency=? AND position(lower(?) in lower(product))>0
+            ORDER BY starts_with(lower(product),lower(?)) DESC,product LIMIT 20
+            """,currency,search.strip(),search.strip());
     }
 }
