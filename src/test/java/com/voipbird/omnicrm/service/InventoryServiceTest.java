@@ -36,4 +36,23 @@ class InventoryServiceTest {
             }
         }
     }
+
+    @Test void editAndDeleteRejectStaleVersions() {
+        var repo=mock(InventoryItemRepository.class);
+        var audit=mock(AuditService.class);
+        var service=new InventoryService(repo,audit);
+        var id=java.util.UUID.randomUUID();
+        var item=new InventoryItem("Phone", InventoryItem.Currency.AED, BigDecimal.ONE);
+        when(repo.findById(id)).thenReturn(java.util.Optional.of(item));
+        var input=new CreateItem("New phone","PKR",BigDecimal.TEN);
+        assertThrows(com.voipbird.omnicrm.exception.ApiException.class,()->service.update(id,1,input));
+        assertThrows(com.voipbird.omnicrm.exception.ApiException.class,()->service.delete(id,1));
+        verify(repo,never()).delete(any());
+        assertEquals("10.00",service.update(id,0,input).rate());
+        assertEquals("New phone",item.getProduct());
+        assertEquals(InventoryItem.Currency.PKR,item.getCurrency());
+        service.delete(id,0);
+        verify(repo).delete(item);
+        verify(audit).record("DELETE","INVENTORY_ITEM",id);
+    }
 }

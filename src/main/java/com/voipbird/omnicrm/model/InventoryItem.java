@@ -21,6 +21,10 @@ public class InventoryItem extends BaseEntity {
     protected InventoryItem() {}
 
     public InventoryItem(String product, Currency currency, BigDecimal rate) {
+        revise(product,currency,rate);
+    }
+
+    public void revise(String product, Currency currency, BigDecimal rate) {
         this.product = product.strip();
         this.currency = currency;
         this.rate = rate.setScale(2);

@@ -15,9 +15,9 @@ public final class InventoryDtos {
         @NotNull @DecimalMin("0") @Digits(integer = 12, fraction = 2) BigDecimal rate
     ) {}
 
-    public record ItemView(UUID id, String product, Currency currency, String rate) {
+    public record ItemView(UUID id, String product, Currency currency, String rate, long version) {
         public static ItemView from(InventoryItem item) {
-            return new ItemView(item.getId(), item.getProduct(), item.getCurrency(), item.getRate().toPlainString());
+            return new ItemView(item.getId(), item.getProduct(), item.getCurrency(), item.getRate().toPlainString(), item.getVersion());
         }
     }
 }
