@@ -21,7 +21,7 @@ class AssistantTest {
         var db=mock(JdbcTemplate.class);
         var http=mock(ProviderHttpClient.class);
         var env=new MockEnvironment().withProperty("SOPHIDESK_OPENAI_API_KEY","example");
-        var service=new AssistantSettings(db,null,env,null,http);
+        var service=new AssistantSettings(db,null,new AiKeys(mock(JdbcTemplate.class),env,null,null),null,http);
         var c=new AssistantSettings.Config(UUID.randomUUID(),AssistantSettings.Provider.OPENAI,"gpt-4.1-mini",
             "Public contact information",false,true,UUID.randomUUID(),"123");
         when(http.request(eq("POST"),eq(c.provider().url),eq(Map.of("Authorization","Bearer example")),any()))
@@ -30,7 +30,7 @@ class AssistantTest {
             """));
         assertEquals("Hello",service.answer(c,List.of(),"Hi"));
         verifyNoInteractions(db);
-        assertThrows(ApiException.class,()->new AssistantSettings(db,null,new MockEnvironment(),null,http).answer(c,List.of(),"Hi"));
+        assertThrows(ApiException.class,()->new AssistantSettings(db,null,new AiKeys(mock(JdbcTemplate.class),new MockEnvironment(),null,null),null,http).answer(c,List.of(),"Hi"));
         verify(http,times(1)).request(any(),any(),any(),any());
     }
     @Test void literalSearchAndGuardedDeletes(){

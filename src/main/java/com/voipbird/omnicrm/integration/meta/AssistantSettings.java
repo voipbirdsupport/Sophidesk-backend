@@ -4,7 +4,7 @@ import com.voipbird.omnicrm.exception.ApiException;
 import com.voipbird.omnicrm.integration.common.ProviderHttpClient;
 import com.voipbird.omnicrm.repository.*;
 import com.voipbird.omnicrm.service.AuditService;
-import org.springframework.core.env.Environment;
+
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import lombok.RequiredArgsConstructor;
@@ -36,12 +36,7 @@ public class AssistantSettings {
     }
     private final JdbcTemplate db;
     private final IntegrationConfigRepository accounts;
-    private final Environment env;
-    private String token(Provider provider){
-        String key=env.getProperty("SOPHIDESK_"+provider.name()+"_API_KEY","");
-        if(key.isBlank())throw ApiException.bad("Set SOPHIDESK_"+provider.name()+"_API_KEY on the backend.");
-        return key.strip();
-    }
+    private final AiKeys keys;
     private final AuditService audit;
     private final ProviderHttpClient http;
 
@@ -67,7 +62,8 @@ public class AssistantSettings {
         if(d.enabled()&&!integration.isActive())throw ApiException.bad("Activate the WhatsApp integration first.");
         String account=integration.getSettings().get("phoneNumberId");
         if(account==null)throw ApiException.bad("Set the WhatsApp phone number ID first.");
-        if(d.enabled())token(d.provider());
+        db.execute("SELECT pg_advisory_xact_lock(740212003)");
+        if(d.enabled())keys.token(d.provider());
         db.update("""
             INSERT INTO ai_prompts(integration_id,provider,model,instructions,catalog,enabled,revision,account)
             VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(integration_id) DO UPDATE SET
@@ -125,7 +121,7 @@ public class AssistantSettings {
             """+c.instructions()+"\nCatalog (partial): "+catalog));
         messages.addAll(history);
         messages.add(Map.of("role","user","content",question));
-        String token=token(c.provider());
+        String token=keys.token(c.provider());
         var result=http.request("POST",c.provider().url,Map.of("Authorization","Bearer "+token),
             Map.of("model",c.model(),"messages",messages));
         var choice=result.path("choices").path(0);
