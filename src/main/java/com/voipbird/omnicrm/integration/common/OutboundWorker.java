@@ -46,7 +46,7 @@ public class OutboundWorker {
         }catch(SmtpOutboundClient.SendFailure e){fail(m,e.uncertain()?OutboundStatus.UNKNOWN:OutboundStatus.FAILED,e.getMessage());return;}
         catch(ProviderHttpClient.ProviderFailure e){
             String code=e.getMessage();boolean definite=code!=null&&code.matches("PROVIDER_HTTP_4[0-9]{2}")&&!Set.of("PROVIDER_HTTP_408","PROVIDER_HTTP_409","PROVIDER_HTTP_425").contains(code);
-            fail(m,definite?OutboundStatus.FAILED:OutboundStatus.UNKNOWN,code==null?"PROVIDER_REQUEST_FAILED":code);return;
+            fail(m,definite?OutboundStatus.FAILED:OutboundStatus.UNKNOWN,code==null?"PROVIDER_REQUEST_FAILED":e.display());return;
         }catch(IllegalArgumentException|IllegalStateException e){fail(m,OutboundStatus.FAILED,"PROVIDER_CONFIG_INVALID");return;}
         catch(RuntimeException e){fail(m,OutboundStatus.UNKNOWN,"SEND_RESULT_UNCONFIRMED");return;}
         try{

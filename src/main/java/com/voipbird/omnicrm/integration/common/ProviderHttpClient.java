@@ -22,7 +22,7 @@ public class ProviderHttpClient {
             else b.header("Content-Type","application/json").method(method,HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
             // ofByteArray would allow an unbounded provider response. The subscriber enforces 512 KiB.
             var response=http.sendAsync(b.build(),info->new BoundedSubscriber(512*1024)).orTimeout(10,java.util.concurrent.TimeUnit.SECONDS).join();
-            if(response.statusCode()<200||response.statusCode()>=300)throw new ProviderFailure("PROVIDER_HTTP_"+response.statusCode());
+            if(response.statusCode()<200||response.statusCode()>=300)throw httpFailure(uri,response.statusCode(),response.body());
             return json.readTree(response.body());
         } catch(ProviderFailure e){throw e;} catch(Exception e){for(Throwable t=e;t!=null;t=t.getCause())if(t instanceof ResponseTooLarge)throw new ProviderFailure("PROVIDER_RESPONSE_TOO_LARGE");throw new ProviderFailure("PROVIDER_REQUEST_FAILED");}
     }
@@ -42,7 +42,7 @@ public class ProviderHttpClient {
             var request=HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(30)).header("Authorization","Bearer "+bearer).header("Content-Type","multipart/form-data; boundary="+boundary)
                 .POST(HttpRequest.BodyPublishers.concat(HttpRequest.BodyPublishers.ofByteArray(prefix),HttpRequest.BodyPublishers.ofByteArray(bytes),HttpRequest.BodyPublishers.ofByteArray(suffix))).build();
             var response=http.sendAsync(request,info->new BoundedSubscriber(512*1024)).orTimeout(35,java.util.concurrent.TimeUnit.SECONDS).join();
-            if(response.statusCode()<200||response.statusCode()>=300)throw new ProviderFailure("PROVIDER_HTTP_"+response.statusCode());
+            if(response.statusCode()<200||response.statusCode()>=300)throw httpFailure(uri,response.statusCode(),response.body());
             return json.readTree(response.body());
         }catch(ProviderFailure e){throw e;}catch(Exception e){throw new ProviderFailure("MEDIA_UPLOAD_FAILED");}
     }
@@ -77,7 +77,47 @@ public class ProviderHttpClient {
         }catch(ProviderFailure e){throw e;}catch(Exception e){throw new ProviderFailure("PROVIDER_REQUEST_FAILED");}
     }
     private static String encode(String s){return java.net.URLEncoder.encode(s,java.nio.charset.StandardCharsets.UTF_8);}
-    public static final class ProviderFailure extends RuntimeException {public ProviderFailure(String code){super(code);}}
+    // Keep the status key for retry/uncertainty decisions. Only the inbox uses the display value.
+    public static final class ProviderFailure extends RuntimeException {
+        private final String display;
+        public ProviderFailure(String code){this(code,code);}
+        private ProviderFailure(String code,String display){super(code);this.display=display;}
+        public String display(){return display;}
+    }
+
+    ProviderFailure httpFailure(URI uri,int status,byte[] body){
+        String key="PROVIDER_HTTP_"+status;
+        if(!"https".equalsIgnoreCase(uri.getScheme()) || !"graph.facebook.com".equalsIgnoreCase(uri.getHost())
+                || !uri.getPath().matches("/v[0-9]+[.][0-9]+/[0-9]+/(messages|media)"))
+            return new ProviderFailure(key);
+        try {
+            // Meta may echo request data in message/details. Never persist those fields.
+            var error=json.readTree(body).path("error");
+            String code=error.path("code").asText("");
+            if(!code.matches("[0-9]{1,9}"))return new ProviderFailure(key);
+            String sub=error.path("error_subcode").asText("");
+            String label=switch(code){
+                case "190" -> "Invalid or expired access token";
+                case "10","200","131005" -> "Permission denied";
+                case "100","131009" -> "Invalid parameter";
+                case "131008" -> "Required parameter missing";
+                case "131030" -> "Recipient outside allowed list";
+                case "131047" -> "Reply window closed";
+                case "131042" -> "Business payment issue";
+                case "131026" -> "Message undeliverable";
+                case "131053" -> "Media upload failed";
+                case "130429" -> "Rate limit reached";
+                case "133010" -> "Phone number not registered";
+                default -> "";
+            };
+            String display="Meta HTTP "+status+" | code "+code
+                    +(sub.matches("[0-9]{1,9}")?" | sub "+sub:"")
+                    +(label.isEmpty()?"":" | "+label);
+            return new ProviderFailure(key,display.substring(0,Math.min(display.length(),80)));
+        } catch(RuntimeException ignored){
+            return new ProviderFailure(key);
+        }
+    }
     private static final class ResponseTooLarge extends IOException {ResponseTooLarge(){super("Response exceeds limit");}}
     static final class BoundedSubscriber implements HttpResponse.BodySubscriber<byte[]> {
         private final int limit;private final ByteArrayOutputStream output=new ByteArrayOutputStream();
