@@ -98,7 +98,8 @@ public class ProviderHttpClient {
             String sub=error.path("error_subcode").asText("");
             String label=switch(code){
                 case "190" -> "Invalid or expired access token";
-                case "10","200","131005" -> "Permission denied";
+                case "10" -> permissionReason(error);
+                case "200","131005" -> "Permission denied";
                 case "100","131009" -> "Invalid parameter";
                 case "131008" -> "Required parameter missing";
                 case "131030" -> "Recipient outside allowed list";
@@ -113,10 +114,27 @@ public class ProviderHttpClient {
             String display="Meta HTTP "+status+" | code "+code
                     +(sub.matches("[0-9]{1,9}")?" | sub "+sub:"")
                     +(label.isEmpty()?"":" | "+label);
-            return new ProviderFailure(key,display.substring(0,Math.min(display.length(),80)));
+            // Preserve the Meta support reference within failure_code varchar(80).
+            String trace=error.path("fbtrace_id").asText("");
+            String suffix=code.equals("10") && trace.matches("[A-Za-z0-9_-]{10,25}") && !trace.startsWith("EAA")
+                    ? " | trace "+trace : "";
+            return new ProviderFailure(key,display.substring(0,Math.min(display.length(),80-suffix.length()))+suffix);
         } catch(RuntimeException ignored){
             return new ProviderFailure(key);
         }
+    }
+    private static String permissionReason(JsonNode error){
+        // Never display raw Meta strings. Only return categories supported by response text.
+        String detail=(error.path("message").asText("")+" "+error.path("error_data").path("details").asText("")
+                +" "+error.path("error_user_msg").asText("")).toLowerCase(java.util.Locale.ROOT);
+        if(detail.contains("granular permission"))return "Granular permission";
+        if(detail.contains("whatsapp_business_messaging"))return "Messaging scope";
+        if(detail.contains("payment method"))return "Payment method";
+        if(detail.contains("until ") && detail.contains("send"))return "Sending hold";
+        if(detail.contains("not subscribed"))return "App subscription";
+        if(detail.contains("advanced access"))return "Advanced access";
+        if(detail.contains("application does not have permission"))return "App permission";
+        return "Permission denied";
     }
     private static final class ResponseTooLarge extends IOException {ResponseTooLarge(){super("Response exceeds limit");}}
     static final class BoundedSubscriber implements HttpResponse.BodySubscriber<byte[]> {

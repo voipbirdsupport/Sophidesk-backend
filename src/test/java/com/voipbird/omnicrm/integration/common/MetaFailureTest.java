@@ -32,4 +32,25 @@ class MetaFailureTest {
         assertEquals("PROVIDER_HTTP_401",failure("https://example.org/v22.0/123/messages",401,
                 "{\"error\":{\"code\":190}}").display());
     }
+    @Test void distinguishesGranularPermissionAndKeepsOnlySafeTrace(){
+        var error=failure(graph+"messages",400,"""
+            {"error":{"code":10,"message":"(#10) Application does not have permission",
+            "error_data":{"details":"Missing WhatsApp granular permission for PRIVATE"},
+            "fbtrace_id":"AbcDeFGh1234_Xyz"}}
+            """);
+        assertEquals("Meta HTTP 400 | code 10 | Granular permission | trace AbcDeFGh1234_Xyz",error.display());
+        assertEquals("PROVIDER_HTTP_400",error.getMessage());
+    }
+    @Test void boundsCodeTenAndRejectsInvalidTraces(){
+        var error=failure(graph+"media",400,"""
+            {"error":{"code":10,"message":"Bearer SECRET","fbtrace_id":"EAAprivatevalue"}}
+            """);
+        assertEquals("Meta HTTP 400 | code 10 | Permission denied",error.display());
+        var withSub=failure(graph+"messages",400,"""
+            {"error":{"code":10,"error_subcode":123456789,"fbtrace_id":"abcdefghijklmnopqrstuvwxy"}}
+            """);
+        assertTrue(withSub.display().length()<=80);
+        assertTrue(withSub.display().endsWith("trace abcdefghijklmnopqrstuvwxy"));
+        assertTrue(withSub.display().contains("sub 123456789"));
+    }
 }
