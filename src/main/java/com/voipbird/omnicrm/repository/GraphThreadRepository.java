@@ -16,7 +16,7 @@ public class GraphThreadRepository {
     private final TicketAssignmentRepository assignments;
     public record Anchor(String external,String internetId){}
     public record Thread(UUID id,UUID ticketId,String conversation,String customer,String cursor){}
-    public record View(UUID id,String conversationId,String fromAddress,String sender,String toAddresses,String ccAddresses,
+    public record View(UUID id,UUID threadId,String conversationId,String fromAddress,String sender,String toAddresses,String ccAddresses,
                        String subject,String body,String bodyKind,String direction,String actorName,Instant occurredAt){}
     private static String source(Config c){return "INTEGRATION:"+c.id();}
     public Optional<Anchor> undiscovered(Config c){
@@ -40,13 +40,13 @@ public class GraphThreadRepository {
            SELECT DISTINCT ON(j.graph_conversation_id) j.ticket_id,j.graph_conversation_id,j.sender
            FROM email_identity_jobs j JOIN tickets t ON t.id=j.ticket_id
            WHERE j.source_key=? AND j.graph_mailbox_key=? AND j.graph_conversation_id IS NOT NULL
-             AND j.status='SUCCEEDED' AND j.department_id=? AND t.department_id=j.department_id AND t.deleted_at IS NULL
+             AND lower(j.sender)=lower(t.email) AND j.status='SUCCEEDED' AND j.department_id=? AND t.department_id=j.department_id AND t.deleted_at IS NULL
 
            ORDER BY j.graph_conversation_id,j.occurred_at,j.external_event_id) a
           ON CONFLICT DO NOTHING
           """,c.id(),key,source(c),key,c.departmentId());
     }
-    private static final String THREAD="SELECT g.id,g.ticket_id,g.conversation_id,g.customer_email,g.cursor_url FROM graph_email_threads g JOIN tickets t ON t.id=g.ticket_id WHERE g.integration_id=? AND g.mailbox_key=? AND t.department_id=? AND t.deleted_at IS NULL";
+    private static final String THREAD="SELECT g.id,g.ticket_id,g.conversation_id,g.customer_email,g.cursor_url FROM graph_email_threads g JOIN tickets t ON t.id=g.ticket_id WHERE g.integration_id=? AND g.mailbox_key=? AND t.department_id=? AND lower(t.email)=lower(g.customer_email) AND t.deleted_at IS NULL";
     private static final org.springframework.jdbc.core.RowMapper<Thread> ROW=(rs,n)->new Thread(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getString(3),rs.getString(4),rs.getString(5));
     public Optional<Thread> due(Config c,String key){return jdbc.query(THREAD+" AND g.next_poll_at<=now() ORDER BY g.next_poll_at,g.id LIMIT 1",ROW,c.id(),key,c.departmentId()).stream().findFirst();}
     public boolean seen(UUID thread,String key){return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM graph_email_thread_messages WHERE thread_id=? AND message_key=?)",Boolean.class,thread,key));}
@@ -75,6 +75,8 @@ public class GraphThreadRepository {
               (SELECT max(a.occurred_at) FROM audit_events a WHERE a.entity_id=t.id AND a.entity_type='TICKET' AND a.action IN ('CLOSE_TICKET','CLOSE_LEAD_TICKET')),t.updated_at)))
             """,Boolean.class,t.ticketId(),OffsetDateTime.ofInstant(m.at(),ZoneOffset.UTC)));
         if(!inHistory)return;
+        if(!t.customer().equalsIgnoreCase(m.from()) &&
+            !GraphThreadPolicy.replyToCustomer(m.from(),t.customer(),m.recipients()))return;
         UUID actor=null;
         // Recognize an in-app sent reply even if Graph exposes only the support mailbox sender.
         if(m.internetId()!=null)actor=jdbc.query("SELECT requested_by FROM outbound_messages WHERE integration_id=? AND ticket_id=? AND channel='EMAIL' AND status='SENT' AND provider_message_id=?",(rs,n)->rs.getObject(1,UUID.class),c.id(),t.ticketId(),m.internetId()).stream().findFirst().orElse(null);
@@ -103,7 +105,7 @@ public class GraphThreadRepository {
           """,UUID.randomUUID(),t.id(),m.key(),m.internetId(),m.sender(),m.from(),String.join(", ",m.to()),String.join(", ",m.cc()),m.subject(),m.body(),m.bodyKind(),OffsetDateTime.ofInstant(m.at(),ZoneOffset.UTC),direction,actor,knownEvent);
         if(!"OUTBOUND".equals(direction))return;
         UUID eligible=assignments.eligibleEmailActor(actor,c.departmentId());
-        if(eligible!=null)assignments.assignEmailReply(t.ticketId(),eligible,m.at());
+        if(live&&eligible!=null&&knownEvent==null)assignments.assignEmailReply(t.ticketId(),eligible,m.at());
         // Backfill must not manufacture historical activity or alter past KPI totals. Only
         // actual authenticated replies sent after the ticket opened become completed tasks.
         if(!live||knownEvent!=null)return;
@@ -117,15 +119,29 @@ public class GraphThreadRepository {
             INSERT INTO communication_events(id,created_at,updated_at,version,ticket_id,channel,event_type,from_address,to_address,message_body,occurred_at,agent_user_id)
             VALUES (?,now(),now(),0,?,'EMAIL','EMAIL_OUTBOUND_OBSERVED',?,?,?,?,?)
             """,event,t.ticketId(),m.from(),t.customer(),m.body(),at,eligible);
+        dbThread(event,t,m);
         jdbc.update("INSERT INTO ticket_tasks(id,created_at,updated_at,version,ticket_id,communication_event_id,title,status,assigned_user_id) VALUES (?,now(),now(),0,?,?,?,'COMPLETED',?)",task,t.ticketId(),event,m.subject(),eligible);
         jdbc.update("UPDATE graph_email_thread_messages SET event_id=?,actor_user_id=coalesce(actor_user_id,?) WHERE id=?",event,eligible,row);
         jdbc.update("UPDATE tickets SET updated_at=now(),version=version+1 WHERE id=?",t.ticketId());
     }
+    private void dbThread(UUID event,Thread t,GraphThreadMessage m){
+        jdbc.update("""
+            UPDATE communication_events e SET mail_subject=?,thread_key=p.thread_key,parent_event_id=p.id
+            FROM (SELECT r.event_id AS id,a.thread_key FROM communication_receipts r
+              JOIN email_identity_jobs j USING(source_key,external_event_id)
+              JOIN communication_events a ON a.id=r.event_id JOIN graph_email_threads g ON g.id=?
+              WHERE r.ticket_id=g.ticket_id AND j.graph_mailbox_key=g.mailbox_key
+                AND j.source_key='INTEGRATION:'||g.integration_id::text AND j.graph_conversation_id=g.conversation_id
+                AND lower(j.sender)=lower(g.customer_email) AND a.occurred_at<=?
+              ORDER BY (j.original_message_id=?) DESC NULLS LAST,a.occurred_at DESC LIMIT 1) p
+            WHERE e.id=?
+            """,m.subject(),t.id(),m.at().atOffset(ZoneOffset.UTC),m.parentId(),event);
+    }
     @Transactional(readOnly=true) public PageResponse<View> history(UUID ticket,UUID department,int page,int size){
-        String from=" FROM graph_email_thread_messages m JOIN graph_email_threads g ON g.id=m.thread_id JOIN integration_configs c ON c.id=g.integration_id LEFT JOIN app_users u ON u.id=m.actor_user_id WHERE g.ticket_id=? AND c.department_id=?";
+        String from=" FROM graph_email_thread_messages m JOIN graph_email_threads g ON g.id=m.thread_id JOIN integration_configs c ON c.id=g.integration_id LEFT JOIN app_users u ON u.id=m.actor_user_id JOIN tickets t ON t.id=g.ticket_id WHERE g.ticket_id=? AND c.department_id=? AND t.deleted_at IS NULL AND t.department_id=c.department_id AND lower(g.customer_email)=lower(t.email) AND m.direction<>'OTHER' AND NOT EXISTS(SELECT 1 FROM communication_events e WHERE e.id=m.event_id AND e.deleted_at IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM email_identity_jobs j JOIN communication_receipts r USING(source_key,external_event_id) JOIN communication_events e ON e.id=r.event_id WHERE j.ticket_id=g.ticket_id AND j.original_message_id=m.internet_message_id AND e.deleted_at IS NOT NULL)";
         var args=new java.util.ArrayList<Object>();args.add(ticket);args.add(department);from+=com.voipbird.omnicrm.util.OperationalDates.positional("m.occurred_at",args);
         long count=Objects.requireNonNull(jdbc.queryForObject("SELECT count(*)"+from,Long.class,args.toArray()));args.add(size);args.add((long)page*size);
-        var rows=jdbc.query("SELECT m.*,g.conversation_id,u.display_name actor_name"+from+" ORDER BY m.occurred_at DESC,m.id DESC LIMIT ? OFFSET ?",(rs,n)->new View(rs.getObject("id",UUID.class),rs.getString("conversation_id"),rs.getString("from_address"),rs.getString("sender"),rs.getString("to_addresses"),rs.getString("cc_addresses"),rs.getString("subject"),rs.getString("body"),rs.getString("body_kind"),rs.getString("direction"),rs.getString("actor_name"),rs.getObject("occurred_at",OffsetDateTime.class).toInstant()),args.toArray());
+        var rows=jdbc.query("SELECT m.*,g.conversation_id,u.display_name actor_name"+from+" ORDER BY m.occurred_at DESC,m.id DESC LIMIT ? OFFSET ?",(rs,n)->new View(rs.getObject("id",UUID.class),rs.getObject("thread_id",UUID.class),rs.getString("conversation_id"),rs.getString("from_address"),rs.getString("sender"),rs.getString("to_addresses"),rs.getString("cc_addresses"),rs.getString("subject"),rs.getString("body"),rs.getString("body_kind"),rs.getString("direction"),rs.getString("actor_name"),rs.getObject("occurred_at",OffsetDateTime.class).toInstant()),args.toArray());
         return new PageResponse<>(rows,page,size,count,(int)Math.min(Integer.MAX_VALUE,(count+size-1)/size));
     }
 }

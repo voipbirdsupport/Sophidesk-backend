@@ -38,7 +38,7 @@ public class InboxServiceImpl implements InboxService {
     @Transactional(readOnly=true) @PreAuthorize(READ)
     public List<ReplyTarget> targets(UUID ticketId){
         var t=require(ticketId);if(!active(t))return List.of();Instant now=Instant.now();
-        return inbox.routes(ticketId).stream().map(r->new ReplyTarget(r.eventId(),r.integrationId(),r.provider(),r.channel(),r.sender(),r.recipient(),r.receivedAt(),ReplyPolicy.windowOpen(r.provider(),r.receivedAt(),now))).toList();
+        return inbox.routes(ticketId).stream().map(r->new ReplyTarget(r.eventId(),r.integrationId(),r.provider(),r.channel(),r.sender(),r.recipient(),r.receivedAt(),ReplyPolicy.windowOpen(r.provider(),r.receivedAt(),now),r.subject())).toList();
     }
     @Transactional @PreAuthorize(SEND)
     public OutboundView reply(UUID ticketId,Reply r){

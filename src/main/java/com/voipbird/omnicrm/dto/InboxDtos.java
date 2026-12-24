@@ -12,7 +12,7 @@ public final class InboxDtos {
         CustomerType customerType,TicketStatus status,Priority priority,UUID departmentId,Channel latestChannel,
         Instant lastActivity,String preview,long openTasks,String departmentName,UUID assignedUserId,String assignedUserName){}
     public record ReplyTarget(UUID inboundEventId,UUID integrationId,IntegrationProvider provider,Channel channel,
-        String sender,String recipient,Instant receivedAt,boolean replyWindowOpen){}
+        String sender,String recipient,Instant receivedAt,boolean replyWindowOpen,String subject){}
     public record OutboundView(UUID id,UUID ticketId,UUID inboundEventId,UUID integrationId,Channel channel,
         IntegrationProvider provider,String sender,String recipient,String subject,String body,OutboundStatus status,
         String deliveryStatus,String failureCode,UUID eventId,Instant createdAt,Instant updatedAt){}

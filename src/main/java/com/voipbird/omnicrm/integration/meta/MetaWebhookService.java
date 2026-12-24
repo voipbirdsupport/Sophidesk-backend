@@ -23,6 +23,7 @@ public class MetaWebhookService {
     private final ProviderConfigService configs;
     private final CommunicationIngestService ingest;
     private final JdbcTemplate jdbc;
+    private final GroupRouter groups;
     private final AssistantQueue assistant;
     private final com.voipbird.omnicrm.service.impl.WhatsAppBotService bot;
     private final com.voipbird.omnicrm.repository.WhatsAppMediaRepository media;
@@ -73,6 +74,10 @@ public class MetaWebhookService {
         String body="text".equals(kind)?text(m.path("text"),"body"):"[WhatsApp "+clip(kind,60)+"] "+text(m.path(kind),"caption")+mediaReference(m.path(kind));
         if("interactive".equals(kind))body="[WhatsApp interactive] "+text(m.path("interactive").path("button_reply"),"title")+text(m.path("interactive").path("list_reply"),"title");
         if(sender.length()>250||id.length()>4096)throw ApiException.bad("Invalid provider identifier");
+        if(m.has("group_id")){
+            groups.receive(c,text(m,"group_id"),id,text(m.path("context"),"id"),phone,clip(body,16000),occurred);
+            return;
+        }
         var incoming=new IncomingCommunication("INTEGRATION:"+c.id(),"meta:"+Hashing.sha256(id),c.departmentId(),c.provider().channel(),
             c.provider().name()+" incoming message",phone,null,sender,"WHATSAPP_INBOUND",sender,c.setting("phoneNumberId"),clip(body,16000),null,null,null,occurred);
         if(!assistant.accept(c,incoming,"text".equals(kind))&&!bot.inbound(c,incoming,"text".equals(kind)))ingest.ingest(incoming);

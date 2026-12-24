@@ -73,6 +73,7 @@ public class ImapMailboxWorker {
         String body=EmailContentReader.read(m);
         String externalId="imap:"+key+":"+validity+":"+uid;
         String[] ids=m.getHeader("Message-ID");String messageId=ids!=null&&ids.length==1?EmailThreadId.safe(ids[0]):null;
-        identity.accept(new IncomingCommunication("INTEGRATION:"+c.id(),externalId,c.departmentId(),Channel.EMAIL,EmailContentReader.clip(subject,250),null,sender,sender,"EMAIL_INBOUND",sender,c.setting("mailbox"),body,null,null,null,at),messageId);
+        String[] parents=m.getHeader("In-Reply-To");
+        identity.accept(new IncomingCommunication("INTEGRATION:"+c.id(),externalId,c.departmentId(),Channel.EMAIL,EmailContentReader.clip(subject,250),null,sender,sender,"EMAIL_INBOUND",sender,c.setting("mailbox"),body,null,null,null,at),messageId,parents!=null&&parents.length==1?EmailThreadId.safe(parents[0].strip()):null);
     }
 }

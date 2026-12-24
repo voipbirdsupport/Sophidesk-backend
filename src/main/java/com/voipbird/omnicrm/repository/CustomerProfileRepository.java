@@ -22,7 +22,10 @@ public class CustomerProfileRepository {
         UUID id=CustomerIdentity.match(find(dept,"PHONE",phone),find(dept,"EMAIL",email));
         if(id==null&&phone==null&&email==null)return null;
         if(id==null){var fresh=new CustomerProfile(UUID.randomUUID(),dept,null,null,null,null,null,null,0);return create(CustomerIdentity.observed(fresh,phone,email,whatsapp));}
-        var current=get(id);var next=CustomerIdentity.observed(current,phone,email,whatsapp);
+        var current=get(id);
+        if(email!=null && current.email()!=null && !current.email().equalsIgnoreCase(email))
+            throw ApiException.conflict("Customer email differs from the phone profile");
+        var next=CustomerIdentity.observed(current,phone,email,whatsapp);
         return current.equals(next)?current:replace(next);
     }
     public CustomerProfile create(CustomerProfile p){

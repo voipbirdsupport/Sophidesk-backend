@@ -15,15 +15,19 @@ public class InboxRepository {
     private final NamedParameterJdbcTemplate jdbc;
     private static final String NATIVE_ROUTES="""
         SELECT e.id event_id,t.id ticket_id,t.department_id,c.id integration_id,c.provider,e.channel,
-               e.to_address sender,e.from_address recipient,coalesce(j.subject,t.subject) subject,j.original_message_id,e.occurred_at
+               e.thread_key,coalesce(w.phone_id,e.to_address) sender,
+               CASE WHEN w.id IS NULL THEN e.from_address ELSE 'group:'||w.group_id END recipient,
+               coalesce(w.name,j.subject,t.subject) subject,j.original_message_id,e.occurred_at
         FROM communication_events e JOIN tickets t ON t.id=e.ticket_id
         JOIN communication_receipts r ON r.event_id=e.id
         LEFT JOIN email_identity_jobs j ON j.source_key=r.source_key AND j.external_event_id=r.external_event_id
-        JOIN integration_configs c ON r.source_key='INTEGRATION:'||c.id::text
+        LEFT JOIN wa_support_groups w ON r.source_key='WA_GROUP:'||w.id::text AND w.department_id=t.department_id
+        JOIN integration_configs c ON (r.source_key='INTEGRATION:'||c.id::text OR w.integration_id=c.id)
         JOIN departments d ON d.id=t.department_id
-        WHERE t.deleted_at IS NULL AND c.active AND d.active AND c.department_id=t.department_id AND t.status IN ('OPEN','IN_PROGRESS')
-          AND e.from_address IS NOT NULL AND e.to_address IS NOT NULL
+        WHERE e.deleted_at IS NULL AND t.deleted_at IS NULL AND c.active AND d.active AND c.department_id=t.department_id AND t.status IN ('OPEN','IN_PROGRESS')
+          AND (e.channel<>'EMAIL' OR lower(t.email)=lower(e.from_address)) AND e.from_address IS NOT NULL AND e.to_address IS NOT NULL
           AND ((c.provider='EMAIL_SMTP_IMAP' AND e.event_type='EMAIL_INBOUND' AND (r.external_event_id LIKE 'imap:%' OR r.external_event_id LIKE 'graph:%'))
+            OR (c.provider='WHATSAPP_CLOUD' AND e.event_type='WHATSAPP_GROUP_INBOUND' AND w.id IS NOT NULL)
             OR (c.provider='WHATSAPP_CLOUD' AND e.event_type='WHATSAPP_INBOUND' AND r.external_event_id LIKE 'meta:%')
             OR (c.provider='FACEBOOK_MESSENGER' AND e.event_type='FACEBOOK_MESSENGER_INBOUND' AND r.external_event_id LIKE 'meta:%')
             OR (c.provider='INSTAGRAM' AND e.event_type='INSTAGRAM_INBOUND' AND r.external_event_id LIKE 'meta:%'))
@@ -32,7 +36,7 @@ public class InboxRepository {
     public Optional<ReplyRoute> route(UUID ticketId,UUID eventId){return jdbc.query(NATIVE_ROUTES+" AND t.id=:ticket AND e.id=:event",Map.of("ticket",ticketId,"event",eventId),ROUTE).stream().findFirst();}
     public List<ReplyRoute> routes(UUID ticketId){
         // Latest inbound event for each distinct account and recipient; no unbounded history response.
-        return jdbc.query("SELECT * FROM (SELECT DISTINCT ON (integration_id,recipient) * FROM ("+NATIVE_ROUTES+" AND t.id=:ticket) routes ORDER BY integration_id,recipient,occurred_at DESC,event_id DESC) latest ORDER BY occurred_at DESC,event_id DESC LIMIT 100",Map.of("ticket",ticketId),ROUTE);
+        return jdbc.query("SELECT * FROM (SELECT DISTINCT ON (integration_id,recipient,thread_key) * FROM ("+NATIVE_ROUTES+" AND t.id=:ticket) routes ORDER BY integration_id,recipient,thread_key,occurred_at DESC,event_id DESC) latest ORDER BY occurred_at DESC,event_id DESC LIMIT 100",Map.of("ticket",ticketId),ROUTE);
     }
     public PageResponse<Conversation> list(boolean all,UUID actor,Set<UUID> departments,Channel channel,TicketStatus status,String search,int page,int size){return list(all,actor,departments,channel,status,search,page,size,false);}
     public PageResponse<Conversation> list(boolean all,UUID actor,Set<UUID> departments,Channel channel,TicketStatus status,String search,int page,int size,boolean exactPhone){
@@ -40,7 +44,7 @@ public class InboxRepository {
         var p=new MapSqlParameterSource().addValue("limit",size).addValue("offset",(long)page*size);
         StringBuilder where=new StringBuilder(" WHERE d.active AND t.deleted_at IS NULL ");
         if(!all){where.append(" AND t.department_id IN (:departments) AND "+com.voipbird.omnicrm.security.TicketVisibility.SQL);p.addValue("departments",departments).addValue("actor",actor);}
-        if(channel!=null){where.append(" AND EXISTS (SELECT 1 FROM communication_events ce WHERE ce.ticket_id=t.id AND ce.channel=:channel)");p.addValue("channel",channel.name());}
+        if(channel!=null){where.append(" AND EXISTS (SELECT 1 FROM communication_events ce WHERE ce.deleted_at IS NULL AND ce.ticket_id=t.id AND ce.channel=:channel)");p.addValue("channel",channel.name());}
         if(status!=null){where.append(" AND t.status=:status");p.addValue("status",status.name());}
         if(exactPhone){where.append(" AND ((t.customer_profile_id IS NULL AND t.phone=:q) OR EXISTS (SELECT 1 FROM customer_identifiers a WHERE a.customer_id=t.customer_profile_id AND a.kind='PHONE' AND a.value=:q))");p.addValue("q",search);}
         else if(search!=null&&!search.isBlank()){
@@ -48,7 +52,7 @@ public class InboxRepository {
             p.addValue("q",search.strip().toLowerCase(Locale.ROOT));
         }
         String base=" FROM tickets t JOIN departments d ON d.id=t.department_id LEFT JOIN customer_profiles cp ON cp.id=t.customer_profile_id LEFT JOIN app_users assignee ON assignee.id=t.assigned_user_id ";
-        where.append(com.voipbird.omnicrm.util.OperationalDates.named("coalesce((SELECT max(e.occurred_at) FROM communication_events e WHERE e.ticket_id=t.id),t.created_at)",p));
+        where.append(com.voipbird.omnicrm.util.OperationalDates.named("coalesce((SELECT max(e.occurred_at) FROM communication_events e WHERE e.deleted_at IS NULL AND e.ticket_id=t.id),t.created_at)",p));
         long count=Objects.requireNonNull(jdbc.queryForObject("SELECT count(*)"+base+where,p,Long.class));
         String sql="""
             SELECT t.id,t.subject,coalesce(cp.name,t.customer_name) customer_name,t.phone,t.email,t.customer_type,t.status,t.priority,t.department_id,
@@ -56,7 +60,7 @@ public class InboxRepository {
                 coalesce(recent.channel,t.channel) latest_channel,coalesce(recent.occurred_at,t.created_at) last_activity,
                 left(coalesce(recent.message_body,recent.event_type,''),200) preview,
                 (SELECT count(*) FROM ticket_tasks k WHERE k.ticket_id=t.id AND k.status IN ('OPEN','IN_PROGRESS')) open_tasks
-            """+base+" LEFT JOIN LATERAL (SELECT channel,occurred_at,message_body,event_type FROM communication_events e WHERE e.ticket_id=t.id ORDER BY occurred_at DESC,id DESC LIMIT 1) recent ON true "+where+(exactPhone?" ORDER BY CASE WHEN t.status IN ('OPEN','IN_PROGRESS') THEN 0 ELSE 1 END,last_activity DESC,t.id DESC LIMIT :limit OFFSET :offset":" ORDER BY last_activity DESC,t.id DESC LIMIT :limit OFFSET :offset");
+            """+base+" LEFT JOIN LATERAL (SELECT channel,occurred_at,message_body,event_type FROM communication_events e WHERE e.deleted_at IS NULL AND e.ticket_id=t.id AND e.event_type<>'RESOLUTION_NOTE' AND (e.channel<>'EMAIL' OR lower(CASE WHEN e.event_type='EMAIL_INBOUND' THEN e.from_address ELSE e.to_address END)=lower(t.email)) ORDER BY occurred_at DESC,id DESC LIMIT 1) recent ON true "+where+(exactPhone?" ORDER BY CASE WHEN t.status IN ('OPEN','IN_PROGRESS') THEN 0 ELSE 1 END,last_activity DESC,t.id DESC LIMIT :limit OFFSET :offset":" ORDER BY last_activity DESC,t.id DESC LIMIT :limit OFFSET :offset");
         var rows=jdbc.query(sql,p,(rs,n)->new Conversation(uuid(rs,"id"),rs.getString("subject"),rs.getString("customer_name"),rs.getString("phone"),rs.getString("email"),CustomerType.valueOf(rs.getString("customer_type")),TicketStatus.valueOf(rs.getString("status")),Priority.valueOf(rs.getString("priority")),uuid(rs,"department_id"),Channel.valueOf(rs.getString("latest_channel")),instant(rs,"last_activity"),rs.getString("preview"),rs.getLong("open_tasks"),rs.getString("department_name"),uuid(rs,"assigned_user_id"),rs.getString("assigned_user_name")));
         return new PageResponse<>(rows,page,size,count,(int)Math.min(Integer.MAX_VALUE,(count+size-1)/size));
     }

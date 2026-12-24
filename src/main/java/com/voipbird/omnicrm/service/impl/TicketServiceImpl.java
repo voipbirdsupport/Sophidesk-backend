@@ -108,6 +108,7 @@ public class TicketServiceImpl implements TicketService {
     }
     @Transactional @PreAuthorize("hasRole('SUPER_ADMIN') or hasAuthority('TICKETS:UPDATE')") public View update(UUID id,Update r){
         var t=lockedForRouting(id,r.version());if(t.getStatus()==TicketStatus.CLOSED&&r.status()!=TicketStatus.CLOSED&&!CurrentUser.isSuperAdmin(CurrentUser.require()))throw ApiException.conflict("Only the system administrator can reopen closed tickets");
+        boolean resolving=active(t.getStatus()) && r.status()==TicketStatus.RESOLVED;
         boolean closing=t.getStatus()!=TicketStatus.CLOSED&&r.status()==TicketStatus.CLOSED;
         boolean leadClosing=closing&&t.getCustomerType()==CustomerType.LEAD;
         boolean reopening=!active(t.getStatus())&&active(r.status());
@@ -115,6 +116,14 @@ public class TicketServiceImpl implements TicketService {
         boolean priorityChanged=t.getPriority()!=r.priority();boolean ownerChanged=!Objects.equals(t.getAssignedUser()==null?null:t.getAssignedUser().getId(),r.assignedUserId());
         if(ownerChanged&&!CurrentUser.isSuperAdmin(CurrentUser.require()))throw ApiException.forbidden();
         t.setSubject(r.subject().trim());t.setPriority(r.priority());t.setStatus(r.status());t.setAssignedUser(access.assignee(r.assignedUserId(),t.getDepartment().getId()));t.touch();tickets.flush();audit.record("UPDATE","TICKET",id);
+        if(!reopening && !active(r.status()) && r.notes()!=null&&!r.notes().isBlank()){
+            var note=new CommunicationEvent();
+            note.setTicket(t);note.setChannel(t.getChannel());note.setEventType("RESOLUTION_NOTE");
+            var actor=CurrentUser.require();
+            note.setAgentUserId(actor.id());note.setFromAddress(actor.displayName());
+            note.setMessageBody(r.notes().strip());note.setOccurredAt(java.time.Instant.now());events.save(note);
+        }
+        if(resolving)audit.record("RESOLVE_TICKET","TICKET",id);
         if(closing)audit.record(leadClosing?"CLOSE_LEAD_TICKET":"CLOSE_TICKET","TICKET",id);
         if(reopening)assignments.clearInvalidOpenWork(id,t.getDepartment().getId());
         if(priorityChanged)audit.record("CHANGE_PRIORITY","TICKET",id);if(ownerChanged){assignments.markManualEmailAssignment(id);audit.record("ASSIGN_TICKET","TICKET",id);}return view(t);
@@ -128,7 +137,13 @@ public class TicketServiceImpl implements TicketService {
         t.setPhone(phone);t.setClassificationState(ClassificationState.PENDING);tickets.flush();if(active(t.getStatus())&&assignments.hasActiveDuplicate(id,t.getDepartment().getId()))throw ApiException.conflict("An active ticket for this phone already exists");ingestRepository.enqueue(id);audit.record("LINK_PHONE","TICKET",id);return view(t);
     }
     @Transactional(readOnly=true) @PreAuthorize("hasRole('SUPER_ADMIN') or hasAuthority('TICKETS:READ')") public PageResponse<EventView> events(UUID id,int page,int size){
-        require(id);return PageResponse.from(events.findAll((root,query,cb)->cb.and(cb.equal(root.get("ticket").get("id"),id),com.voipbird.omnicrm.util.OperationalDates.predicate(root,"occurredAt",cb)),PageRequest.of(page,size,Sort.by(Sort.Order.desc("occurredAt"),Sort.Order.desc("id")))).map(e->new EventView(e.getId(),e.getChannel(),e.getEventType(),e.getFromAddress(),e.getToAddress(),e.getMessageBody(),e.getAgentExtension(),e.getDurationSeconds(),e.getRecordingRef(),e.getOccurredAt())));
+        var ticket=require(id);
+        return PageResponse.from(events.findAll((root,query,cb)->cb.and(
+            cb.or(cb.notEqual(root.get("channel"),Channel.EMAIL),cb.equal(root.get("eventType"),"RESOLUTION_NOTE"),
+                cb.and(cb.equal(root.get("eventType"),"EMAIL_INBOUND"),cb.equal(cb.lower(root.get("fromAddress")),Objects.toString(ticket.getEmail(),"").toLowerCase(Locale.ROOT))),
+                cb.and(cb.like(root.get("eventType"),"%OUTBOUND%"),cb.equal(cb.lower(root.get("toAddress")),Objects.toString(ticket.getEmail(),"").toLowerCase(Locale.ROOT))),
+                cb.and(cb.notLike(root.get("eventType"),"%EMAIL%"),cb.notLike(root.get("eventType"),"%OUTBOUND%"))),
+            cb.equal(root.get("ticket").get("id"),id),com.voipbird.omnicrm.util.OperationalDates.predicate(root,"occurredAt",cb)),PageRequest.of(page,size,Sort.by(Sort.Order.desc("occurredAt"),Sort.Order.desc("id")))).map(e->new EventView(e.getId(),e.getChannel(),e.getEventType(),e.getFromAddress(),e.getToAddress(),e.getMessageBody(),e.getAgentExtension(),e.getDurationSeconds(),e.getRecordingRef(),e.getOccurredAt(),e.getParentEventId(),e.getThreadKey(),e.getMailSubject())));
     }
     private Ticket require(UUID id){var t=tickets.findById(id).orElseThrow(()->ApiException.notFound("Ticket"));access.ticket(t);return t;}
     private static boolean active(TicketStatus status){return status==TicketStatus.OPEN||status==TicketStatus.IN_PROGRESS;}

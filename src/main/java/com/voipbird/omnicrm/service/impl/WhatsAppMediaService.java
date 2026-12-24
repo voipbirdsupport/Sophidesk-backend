@@ -39,7 +39,7 @@ public class WhatsAppMediaService {
         String name=WhatsAppMediaTypes.filename(file.getOriginalFilename());byte[] bytes;try{bytes=file.getBytes();}catch(IOException e){throw ApiException.bad("Cannot read uploaded file");}
         String mime=WhatsAppMediaTypes.mime(name,bytes),hash=WhatsAppMediaTypes.hash(bytes);
         String kind=mime.startsWith("image/")?"image":"document";
-        var route=inbox.targets(ticket).stream().filter(x->x.inboundEventId().equals(event)&&x.provider()==IntegrationProvider.WHATSAPP_CLOUD&&x.replyWindowOpen()).findFirst().orElseThrow(()->ApiException.bad("No eligible WhatsApp reply route"));
+        var route=inbox.targets(ticket).stream().filter(x->x.inboundEventId().equals(event)&&x.provider()==IntegrationProvider.WHATSAPP_CLOUD&&x.replyWindowOpen()&&!x.recipient().startsWith("group:")).findFirst().orElseThrow(()->ApiException.bad("No eligible WhatsApp reply route"));
         String body="[Attachment: "+name+"]"+(caption==null||caption.isBlank()?"":"\n"+caption);
         boolean exists=outbound.find(request).isPresent();
         var result=inbox.reply(ticket,new Reply(request,event,body));

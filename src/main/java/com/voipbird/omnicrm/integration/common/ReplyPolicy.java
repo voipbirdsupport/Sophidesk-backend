@@ -22,6 +22,7 @@ public final class ReplyPolicy {
         if(!windowOpen(config.provider(),route.receivedAt(),now))throw ApiException.conflict("Standard reply window expired; template or policy-specific messaging is not enabled");
         int max=switch(config.provider()){case WHATSAPP_CLOUD->4096;case EMAIL_SMTP_IMAP->16000;default->1000;};
         if(body.isBlank()||body.length()>max)throw ApiException.bad("Message exceeds this channel's text limit or is empty");
+        if(config.provider()==IntegrationProvider.WHATSAPP_CLOUD&&route.recipient().matches("group:[A-Za-z0-9_.@:-]{1,150}"))return;
         if(config.provider()!=IntegrationProvider.EMAIL_SMTP_IMAP&&!route.recipient().matches("[0-9]{1,30}"))throw ApiException.bad("Invalid provider recipient");
         if(config.provider()==IntegrationProvider.WHATSAPP_CLOUD&&!route.recipient().matches("[1-9][0-9]{6,14}"))throw ApiException.bad("Invalid WhatsApp phone number");
         if(config.provider()==IntegrationProvider.EMAIL_SMTP_IMAP&&(!route.recipient().contains("@")||route.recipient().contains("\r")||route.recipient().contains("\n")))throw ApiException.bad("Invalid email recipient");

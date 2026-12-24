@@ -25,9 +25,9 @@ public class OutboundMessageRepository {
         var m=ROW.mapRow(rs,n);return new OutboundView(m.id(),m.ticketId(),m.inboundEventId(),m.integrationId(),m.channel(),m.provider(),m.sender(),m.recipient(),m.subject(),m.body(),m.status(),rs.getString("delivery_status"),m.failureCode(),m.eventId(),m.createdAt(),m.updatedAt());
     };
     public Optional<OutboundMessage> find(UUID id){return jdbc.query("SELECT * FROM outbound_messages WHERE id=?",ROW,id).stream().findFirst();}
-    public OutboundView view(UUID id){return jdbc.queryForObject(WITH_DELIVERY+" WHERE o.id=?",VIEW,id);}
+    public OutboundView view(UUID id){return jdbc.query(WITH_DELIVERY+" WHERE o.id=? AND NOT EXISTS(SELECT 1 FROM communication_events e WHERE e.id=o.event_id AND e.deleted_at IS NOT NULL) AND (o.channel<>'EMAIL' OR EXISTS(SELECT 1 FROM tickets t WHERE t.id=o.ticket_id AND lower(t.email)=lower(o.recipient)))",VIEW,id).stream().findFirst().orElseThrow(()->com.voipbird.omnicrm.exception.ApiException.notFound("Message"));}
     public PageResponse<OutboundView> list(UUID ticketId,int page,int size){
-        var args=new java.util.ArrayList<Object>();args.add(ticketId);String where=" WHERE o.ticket_id=?"+com.voipbird.omnicrm.util.OperationalDates.positional("o.created_at",args);
+        var args=new java.util.ArrayList<Object>();args.add(ticketId);String where=" WHERE o.ticket_id=? AND (o.channel<>'EMAIL' OR EXISTS(SELECT 1 FROM tickets t WHERE t.id=o.ticket_id AND lower(t.email)=lower(o.recipient))) AND NOT EXISTS(SELECT 1 FROM communication_events e WHERE e.id=o.event_id AND e.deleted_at IS NOT NULL)"+com.voipbird.omnicrm.util.OperationalDates.positional("o.created_at",args);
         long count=Objects.requireNonNull(jdbc.queryForObject("SELECT count(*) FROM outbound_messages o"+where,Long.class,args.toArray()));args.add(size);args.add((long)page*size);
         var rows=jdbc.query(WITH_DELIVERY+where+" ORDER BY o.created_at DESC,o.id DESC LIMIT ? OFFSET ?",VIEW,args.toArray());
         return new PageResponse<>(rows,page,size,count,(int)Math.min(Integer.MAX_VALUE,(count+size-1)/size));
@@ -64,10 +64,14 @@ public class OutboundMessageRepository {
             VALUES (?,now(),now(),0,?,?,?,'COMPLETED',?)
             """,task,m.ticketId(),event,m.provider().name()+" reply accepted",m.requestedBy());
         jdbc.update("UPDATE tickets SET updated_at=now(),version=version+1 WHERE id=?",m.ticketId());
-        if(m.channel()==Channel.EMAIL){
+        if(m.channel()==Channel.EMAIL)jdbc.update("""
+            UPDATE communication_events e SET parent_event_id=p.id,thread_key=p.thread_key,mail_subject=?
+            FROM communication_events p WHERE e.id=? AND p.id=? AND e.ticket_id=p.ticket_id
+            """,m.subject(),event,m.inboundEventId());
+        if(m.channel()!=Channel.CALL){
             var department=jdbc.queryForObject("SELECT department_id FROM tickets WHERE id=?",UUID.class,m.ticketId());
             UUID actor=assignments.eligibleEmailActor(m.requestedBy(),department);
-            if(actor!=null)assignments.assignEmailReply(m.ticketId(),actor,Instant.now());
+            if(actor!=null)assignments.claimFirst(m.ticketId(),actor,Instant.now());
         }
         return jdbc.update("UPDATE outbound_messages SET status='SENT',provider_message_id=?,event_id=?,lease_token=NULL,lease_until=NULL,updated_at=now() WHERE id=? AND lease_token=?",providerId,event,m.id(),m.leaseToken())==1;
     }

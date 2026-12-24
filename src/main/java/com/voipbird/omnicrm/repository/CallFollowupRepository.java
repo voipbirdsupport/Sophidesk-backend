@@ -12,7 +12,7 @@ public class CallFollowupRepository {
     private final NamedParameterJdbcTemplate jdbc;
     private static final String FROM="""
       FROM call_followups f JOIN tickets t ON t.id=f.ticket_id
-      JOIN communication_events e ON e.id=f.event_id JOIN departments d ON d.id=t.department_id
+      JOIN communication_events e ON e.id=f.event_id AND e.deleted_at IS NULL JOIN departments d ON d.id=t.department_id
       JOIN app_users u ON u.id=f.user_id
       WHERE t.deleted_at IS NULL AND f.user_id=:actor AND f.acknowledged_at IS NULL AND d.active
       AND e.agent_user_id=f.user_id AND e.agent_extension=u.extension AND u.active AND u.deleted_at IS NULL

@@ -12,11 +12,11 @@ import java.util.*;
 public class EmailIdentityRepository {
     private final JdbcTemplate jdbc;
     public record Claim(IncomingCommunication event,UUID token,int attempts){}
-    public void stage(IncomingCommunication e,String originalMessageId){
+    public void stage(IncomingCommunication e,String originalMessageId,String parent){
         jdbc.update("""
-            INSERT INTO email_identity_jobs(source_key,external_event_id,department_id,subject,sender,recipient,message_body,occurred_at,original_message_id)
-            VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(source_key,external_event_id) DO NOTHING
-            """,e.sourceKey(),e.externalEventId(),e.departmentId(),e.subject(),e.email(),e.toAddress(),e.messageBody(),OffsetDateTime.ofInstant(e.occurredAt(),ZoneOffset.UTC),originalMessageId);
+            INSERT INTO email_identity_jobs(source_key,external_event_id,department_id,subject,sender,recipient,message_body,occurred_at,original_message_id,parent_message_id)
+            VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_key,external_event_id) DO NOTHING
+            """,e.sourceKey(),e.externalEventId(),e.departmentId(),e.subject(),e.email(),e.toAddress(),e.messageBody(),OffsetDateTime.ofInstant(e.occurredAt(),ZoneOffset.UTC),originalMessageId,parent);
     }
     public void graphMetadata(String source,String external,String key,String conversation){
         jdbc.update("update email_identity_jobs set graph_mailbox_key=?,graph_conversation_id=? where source_key=? and external_event_id=? and graph_conversation_id is null",key,conversation,source,external);

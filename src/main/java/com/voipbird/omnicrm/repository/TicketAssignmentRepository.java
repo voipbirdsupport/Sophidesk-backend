@@ -103,20 +103,15 @@ public class TicketAssignmentRepository {
           WHERE ur.user_id=u.id AND m.code IN ('TICKETS','INBOX')))
           """,(rs,n)->rs.getObject(1,UUID.class),id).stream().findFirst().orElse(null);
     }
-    /** Historical replies may claim unassigned work but cannot displace an existing owner.
-     *  The first verified reply claims SYSTEM work; later replies preserve the established owner. */
-    public boolean assignEmailReply(UUID ticketId,UUID actor,java.time.Instant at){
-        if(actor==null)return false;
-        var time=java.time.OffsetDateTime.ofInstant(at,java.time.ZoneOffset.UTC);
-        int changed=jdbc.update("""
-          UPDATE tickets SET assigned_user_id=?,email_reply_assigned_at=?,updated_at=now(),version=version+1
-          WHERE id=? AND deleted_at IS NULL AND status IN ('OPEN','IN_PROGRESS')
-          AND assigned_user_id IS NULL AND (email_reply_assigned_at IS NULL OR email_reply_assigned_at<?)
-          """,actor,time,ticketId,time);
-        if(changed==1){assignUnownedOpenTasks(ticketId,actor);jdbc.update("INSERT INTO audit_events(id,actor_id,action,entity_type,entity_id) VALUES (?,?,'ASSIGN_FROM_EMAIL_REPLY','TICKET',?)",UUID.randomUUID(),actor,ticketId);}
-        return changed==1;
+    /** First verified human reply wins unless an administrator explicitly routed the ticket. */
+    public boolean claimFirst(UUID ticket,UUID actor,java.time.Instant at){
+        return actor!=null && Boolean.TRUE.equals(jdbc.queryForObject("SELECT claim_first_reply(?,?,?)",Boolean.class,
+            ticket,actor,at.atOffset(java.time.ZoneOffset.UTC)));
     }
-    public void markManualEmailAssignment(UUID ticketId){jdbc.update("UPDATE tickets SET email_reply_assigned_at=now() WHERE id=?",ticketId);}
+    public boolean assignEmailReply(UUID ticketId,UUID actor,java.time.Instant at){
+        return claimFirst(ticketId,actor,at);
+    }
+    public void markManualEmailAssignment(UUID ticketId){jdbc.update("UPDATE tickets SET routing_locked=true,email_reply_assigned_at=now() WHERE id=?",ticketId);}
     public int completeOwnerCallHistory(UUID ticketId,String extension){
         if(extension==null||extension.isBlank())return 0;
         return jdbc.update("""

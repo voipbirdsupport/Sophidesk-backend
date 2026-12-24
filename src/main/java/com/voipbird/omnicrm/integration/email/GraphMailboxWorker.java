@@ -74,7 +74,7 @@ public class GraphMailboxWorker {
         if(threads.captureReply(c,key,message,trustInternal))return true;
         String sender=GraphThreadMessage.address(m.path("from").path("emailAddress").path("address").asText(""));
         String external="graph:"+message.key();
-        identity.acceptGraph(new IncomingCommunication("INTEGRATION:"+c.id(),external,c.departmentId(),Channel.EMAIL,message.subject(),null,sender,sender,"EMAIL_INBOUND",sender,c.setting("mailbox"),message.body(),null,null,null,at),message.internetId(),key,message.conversationId());
+        identity.acceptGraph(new IncomingCommunication("INTEGRATION:"+c.id(),external,c.departmentId(),Channel.EMAIL,message.subject(),null,sender,sender,"EMAIL_INBOUND",sender,c.setting("mailbox"),message.body(),null,null,null,at),message.internetId(),key,message.conversationId(),message.parentId());
         return true;
     }
 }

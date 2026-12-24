@@ -15,13 +15,13 @@ public class EmailIdentityService {
     private final EmailIdentityRepository jobs;
     private final CommunicationIngestService ingest;
     private final CommunicationIngestRepository receipts;
-    @Transactional public void accept(IncomingCommunication e,String originalMessageId){
+    @Transactional public void accept(IncomingCommunication e,String originalMessageId,String parent){
         if(e.email()==null||e.email().isBlank())ingest.ingest(e);
-        else jobs.stage(e,originalMessageId);
+        else jobs.stage(e,originalMessageId,parent);
     }
-    @Transactional public void acceptGraph(IncomingCommunication e,String originalMessageId,String mailboxKey,String conversationId){
+    @Transactional public void acceptGraph(IncomingCommunication e,String originalMessageId,String mailboxKey,String conversationId,String parent){
         if(e.email()==null||e.email().isBlank()){ingest.ingest(e);return;}
-        jobs.stage(e,originalMessageId);
+        jobs.stage(e,originalMessageId,parent);
         jobs.graphMetadata(e.sourceKey(),e.externalEventId(),mailboxKey,conversationId);
     }
     @Transactional(readOnly=true) public boolean received(String source,String external){return jobs.exists(source,external);}

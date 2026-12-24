@@ -12,6 +12,6 @@ public final class PerformanceDtos {
         public Metrics plus(Metrics x){return new Metrics(inboundAnswered+x.inboundAnswered,inboundMissed+x.inboundMissed,outboundAnswered+x.outboundAnswered,outboundUnanswered+x.outboundUnanswered,messagesSent+x.messagesSent,trackableInbound+x.trackableInbound,followedUp+x.followedUp,responded+x.responded,responseSecondsTotal+x.responseSecondsTotal,ticketsClosed+x.ticketsClosed,leadsClosed+x.leadsClosed);}
         public static Metrics zero(){return new Metrics(0,0,0,0,0,0,0,0,0,0,0);}
     }
-    public record AgentRow(UUID userId,String displayName,String extension,Metrics metrics,Double averageResponseSeconds){}
+    public record AgentRow(UUID userId,String displayName,String extension,Metrics metrics,Double averageResponseSeconds,long solved,Double firstMessageSeconds){}
     public record Report(LocalDate from,LocalDate to,Instant observedThrough,TicketCounts tickets,Metrics metrics,Double averageResponseSeconds,List<AgentRow> agents){}
 }

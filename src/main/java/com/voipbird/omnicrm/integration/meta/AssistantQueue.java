@@ -26,7 +26,7 @@ public class AssistantQueue {
     private final TransactionTemplate tx;
 
     static boolean human(String text){
-        return text.strip().matches("(?isu)^(agent|human|support|ticket|helpdesk|موظف|تذكرة)[.!? ]*$|.*\\b(open|create|raise|log|submit)\\b.{0,25}\\bticket\\b.*|.*\\b(talk|speak|connect|transfer)\\b.{0,32}\\b(human|person|agent|support|representative)\\b.*");
+        return text.strip().matches("(?isu)^(agents?|engineers?|human|support|ticket|helpdesk|موظف|تذكرة)[.!? ]*$|.*\\b(open|create|raise|log|submit)\\b.{0,25}\\bticket\\b.*|.*\\b(talk|speak|connect|transfer)\\b.{0,32}\\b(human|person|agents?|engineers?|technicians?|support|representative)\\b.*");
     }
     private boolean active(UUID dept,String phone){
         return bot.openTicket(dept,customers.find(dept,"PHONE",phone))||Boolean.TRUE.equals(db.queryForObject("""
@@ -45,10 +45,21 @@ public class AssistantQueue {
         bot.lockDepartment(e.departmentId());
         if(bot.seen(c.id(),e.externalEventId())||bot.alreadyIngested(c.id(),e.externalEventId()))return true;
         var session=bot.session(c.id(),e.fromAddress());
-        if(session!=null&&"COLLECTING".equals(session.state()))return false;
+        if(session!=null&&"COLLECTING".equals(session.state())){
+            if(!text||!human(e.messageBody())||!session.account().equals(e.toAddress())||
+                    !session.department().equals(e.departmentId()))return false;
+            bot.cancel(session.id());
+            bot.progress(c.id(),e.fromAddress(),"HANDED_OFF",session.index(),session.name(),e.occurredAt());
+            var result=ingest.ingestLocal(e);
+            bot.linkTranscript(session.id(),result.ticketId());
+            SupportRouting.route(db,result.ticketId(),result.eventId(),c.id(),e.toAddress(),e.fromAddress(),null,e.messageBody(),true);
+            return true;
+        }
         if(!text||active(e.departmentId(),e.phone())){
             // Existing conversations stay with agents even after a prompt is enabled.
-            ingest.ingestLocal(e);
+            var result=ingest.ingestLocal(e);
+            if(text&&result.taskCreated()&&human(e.messageBody()))
+                SupportRouting.route(db,result.ticketId(),result.eventId(),c.id(),e.toAddress(),e.fromAddress(),null,e.messageBody(),true);
             return true;
         }
         db.update("""
@@ -105,12 +116,18 @@ public class AssistantQueue {
     public void poll(){
         var t=claim();
         if(t==null)return;
+        String skill="";
+        boolean requested=human(t.body());
         try{
             var c=settings.load(t.integration());
             if(!t.recovery()&&t.body().length()<=3000&&!human(t.body())&&withinBudget(t)&&valid(t,c)){
                 var channel=configs.require(t.integration(),WHATSAPP_CLOUD);
                 if(channel.departmentId().equals(t.department())&&channel.setting("phoneNumberId").equals(t.account())){
                     String reply=settings.answer(c,history(t),t.body());
+                    if(reply.toUpperCase(Locale.ROOT).startsWith("HANDOFF")){
+                        requested=true;
+                        skill=reply.substring(7,Math.min(reply.length(),90));
+                    }
                     if(!reply.toUpperCase(Locale.ROOT).startsWith("HANDOFF")&&valid(t,settings.load(t.integration()))){
                         var current=configs.require(t.integration(),WHATSAPP_CLOUD);
                         if(current.departmentId().equals(t.department())&&current.setting("phoneNumberId").equals(t.account())){
@@ -125,9 +142,12 @@ public class AssistantQueue {
             org.slf4j.LoggerFactory.getLogger(getClass()).warn("Assistant turn {} requires human review",t.seq());
         }
         // Ambiguous provider outcomes go to a person and are never automatically replayed.
-        tx.executeWithoutResult(s->handoff(t));
+        String hint=skill;
+        boolean notify=requested&&!t.recovery();
+        tx.executeWithoutResult(s->handoff(t,hint,notify));
     }
-    void handoff(Turn t){
+    void handoff(Turn t){handoff(t,"",human(t.body()));}
+    private void handoff(Turn t,String skill,boolean notify){
         bot.lockDepartment(t.department());
         var summary=new StringBuilder();
         for(var m:history(t))summary.append(m.get("role")).append(": ").append(m.get("content")).append("\n");
@@ -137,6 +157,8 @@ public class AssistantQueue {
         var result=ingest.ingestLocal(new IncomingCommunication("INTEGRATION:"+t.integration(),t.key(),t.department(),
             WHATSAPP,"WhatsApp · Human assistance requested","+"+t.sender(),null,t.sender(),"WHATSAPP_INBOUND",
             t.sender(),t.account(),body,null,null,null,t.time()));
+        if(result.taskCreated())SupportRouting.route(db,result.ticketId(),result.eventId(),t.integration(),t.account(),
+            t.sender(),null,body+" "+skill,notify);
         db.update("UPDATE ai_turns SET state='HANDOFF',ticket_id=?,updated_at=now() WHERE seq=?",result.ticketId(),t.seq());
     }
 }
