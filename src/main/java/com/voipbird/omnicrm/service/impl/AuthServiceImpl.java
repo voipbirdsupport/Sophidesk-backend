@@ -28,17 +28,17 @@ public class AuthServiceImpl implements AuthService {
         var session=new AuthSession();session.setUser(user);session.setTokenVersion(user.getTokenVersion());session.setExpiresAt(clock.instant().plus(Duration.ofDays(config.refreshDays())));sessions.save(session);
         audit.recordAs(user.getId(),"LOGIN","AUTH_SESSION",session.getId());return issue(session);
     }
-    @Transactional(noRollbackFor=BadCredentialsException.class) public Tokens refresh(Refresh r){
+    @Transactional(noRollbackFor=BadCredentialsException.class) public Tokens refresh(Refresh r, UUID sessionId){
         var t=tokens.lockByHash(Hashing.sha256(r.refreshToken())).orElseThrow(AuthServiceImpl::invalid);
         var s=sessions.lockById(t.getSession().getId()).orElseThrow(AuthServiceImpl::invalid);
         var now=clock.instant();var u=s.getUser();
-        if(s.getRevokedAt()!=null||!s.getExpiresAt().isAfter(now)||!u.isActive()||u.getDeletedAt()!=null||u.getTokenVersion()!=s.getTokenVersion())throw invalid();
+        if(!s.getId().equals(sessionId)||s.getRevokedAt()!=null||!s.getExpiresAt().isAfter(now)||!u.isActive()||u.getDeletedAt()!=null||u.getTokenVersion()!=s.getTokenVersion())throw invalid();
         if(t.getUsedAt()!=null){s.setRevokedAt(now);audit.recordAs(u.getId(),"REFRESH_REUSE","AUTH_SESSION",s.getId());throw invalid();}
         t.setUsedAt(now);return issue(s);
     }
     private Tokens issue(AuthSession s){
         String raw=Hashing.randomToken();var t=new RefreshToken();t.setSession(s);t.setTokenHash(Hashing.sha256(raw));tokens.save(t);
-        return new Tokens("Bearer",jwt.generate(s.getUser().getId(),s.getId(),s.getTokenVersion()),jwt.expiresIn(),raw);
+        return new Tokens(s.getId(),jwt.generate(s.getUser().getId(),s.getId(),s.getTokenVersion()),jwt.expiresIn(),raw);
     }
     @Transactional public void logout(){var p=CurrentUser.require();var s=sessions.lockById(p.sessionId()).orElseThrow(AuthServiceImpl::invalid);if(!s.getUser().getId().equals(p.id()))throw invalid();s.setRevokedAt(clock.instant());audit.record("LOGOUT","AUTH_SESSION",s.getId());}
     @Transactional public void changePassword(ChangePassword r){var p=CurrentUser.require();var u=users.lockById(p.id()).orElseThrow(AuthServiceImpl::invalid);

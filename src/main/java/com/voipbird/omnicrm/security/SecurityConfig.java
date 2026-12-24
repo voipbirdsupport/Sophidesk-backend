@@ -33,7 +33,7 @@ public class SecurityConfig {
             .exceptionHandling(e->e.authenticationEntryPoint(entry).accessDeniedHandler((req,res,x)->{res.setStatus(403);res.setContentType("application/json");res.getWriter().write("{\"code\":\"FORBIDDEN\",\"message\":\"Access denied\"}");}))
             .authorizeHttpRequests(a->a.requestMatchers(HttpMethod.POST,"/api/v1/auth/login","/api/v1/auth/refresh","/api/v1/integrations/microsoft-graph/callback").permitAll()
                 .requestMatchers(HttpMethod.POST,"/api/v1/webhooks/3cx/*/calls","/api/v1/webhooks/3cx/*/lookup","/api/v1/webhooks/relay/*/messages","/api/v1/webhooks/meta/*").permitAll()
-                .requestMatchers(HttpMethod.GET,"/actuator/health","/api/v1/webhooks/meta/*").permitAll().anyRequest().authenticated())
+                .requestMatchers(HttpMethod.GET,"/api/v1/auth/login-key","/actuator/health","/api/v1/webhooks/meta/*").permitAll().anyRequest().authenticated())
             .addFilterBefore(new JwtAuthenticationFilter(jwt,users,sessions,clock,entry),UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }

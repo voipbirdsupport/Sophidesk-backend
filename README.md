@@ -326,3 +326,12 @@ Run `mvn clean verify` and use a disposable PostgreSQL database before deploymen
 ## V1.9 agent display-name correction
 
 See [AGENT-DISPLAY-NAMES.md](AGENT-DISPLAY-NAMES.md). Deploy both corrected V1.9 archives together; no new database migration is required.
+
+## Encrypted browser login
+
+Deploy this release together with the cookie-aware UI. Use HTTPS for both the public site and the proxy connection to Spring Boot. Forward Cookie, both Set-Cookie headers and the X-Sophidesk headers unchanged. Disable caching of authentication responses. Keep the two custom headers out of cross-origin allowances.
+
+1. GET /api/v1/auth/login-key returns a Base64 SPKI RSA public key and a single-use nonce valid for 90 seconds. Use one API instance or sticky routing between challenge and login. Restarting invalidates pending challenges.
+2. POST /api/v1/auth/login as JSON with X-Sophidesk-Login set to 1. The only body field is encryptedPayload, a compact JWE with alg RSA-OAEP-256, enc A256GCM and kid equal to the nonce. The decrypted JSON carries username and password for normal BCrypt verification.
+3. Login and refresh return sessionId and expiresIn. Send X-Sophidesk-Session with that ID alongside the browser cookies for protected calls and POST /api/v1/auth/refresh. Refresh takes no JSON token. Logout and password changes expire both cookies.
+4. Verify login, /auth/me, rotation and logout through the actual HTTPS proxy. Upgrade old clients before use. With multiple instances, route each challenge and submission to the same instance.
