@@ -25,6 +25,7 @@ public class PerformanceRepository {
           """+(admin&&agent!=null?" WHERE assigned_user_id=:agent":""),params,(rs,n)->new TicketCounts(rs.getLong("total"),rs.getLong("open_count"),rs.getLong("progress_count"),rs.getLong("resolved_count"),rs.getLong("closed_count"),rs.getLong("open_leads")));
     }
     public List<AgentRow> activity(UUID actor,boolean admin,UUID department,UUID agent,Instant start,Instant end){
+        if(!admin)agent=Objects.requireNonNull(actor);
         var params=new MapSqlParameterSource().addValue("actor",actor).addValue("department",department).addValue("agent",agent)
                 .addValue("range_start",OffsetDateTime.ofInstant(start,ZoneOffset.UTC)).addValue("range_end",OffsetDateTime.ofInstant(end,ZoneOffset.UTC));
         // Non-admins can only query themselves, even if another agent participated in a visible ticket.

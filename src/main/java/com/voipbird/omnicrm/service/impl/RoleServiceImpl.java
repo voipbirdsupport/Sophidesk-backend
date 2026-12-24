@@ -32,6 +32,8 @@ public class RoleServiceImpl implements RoleService {
         for(var g:grants){if(!requested.add(g.moduleId()))throw ApiException.bad("Duplicate module grant");if(!g.read())throw ApiException.bad("Every grant must include READ; omit empty grants");}
         Map<UUID,AppModule> valid=modules.findAllById(requested).stream().collect(Collectors.toMap(AppModule::getId,Function.identity()));
         if(valid.size()!=requested.size()||valid.values().stream().anyMatch(m->!m.isActive()))throw ApiException.bad("Unknown or disabled module");
+        for(var r:grants)if("AGENT_PERFORMANCE".equals(valid.get(r.moduleId()).getCode()) && (r.create()||r.update()||r.delete()))
+            throw ApiException.bad("Agent Performance only supports Read");
         role.getGrants().removeIf(g->!requested.contains(g.getModule().getId()));
         var existing=role.getGrants().stream().collect(Collectors.toMap(g->g.getModule().getId(),Function.identity()));
         for(var r:grants){var g=existing.get(r.moduleId());if(g==null){g=new RoleGrant();g.setRole(role);g.setModule(valid.get(r.moduleId()));role.getGrants().add(g);}g.setCanRead(r.read());g.setCanCreate(r.create());g.setCanUpdate(r.update());g.setCanDelete(r.delete());}

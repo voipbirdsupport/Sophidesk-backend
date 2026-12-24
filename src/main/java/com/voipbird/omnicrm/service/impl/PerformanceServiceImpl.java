@@ -17,7 +17,7 @@ public class PerformanceServiceImpl implements PerformanceService {
     private final PerformanceRepository repository;
     private final TicketAccess access;
     private final Clock clock;
-    @Override @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ) @PreAuthorize("hasRole('SUPER_ADMIN') or hasAuthority('TICKETS:READ')")
+    @Override @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ) @PreAuthorize("hasRole('SUPER_ADMIN') or hasAuthority('AGENT_PERFORMANCE:READ')")
     public Report report(LocalDate from,LocalDate to,UUID departmentId,UUID agentId){
         var actor=CurrentUser.require();boolean admin=CurrentUser.isSuperAdmin(actor);
         if(!admin&&agentId!=null&&!agentId.equals(actor.id()))throw ApiException.forbidden();
