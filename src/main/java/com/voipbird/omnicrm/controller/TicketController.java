@@ -29,6 +29,10 @@ public class TicketController {
         @RequestParam(defaultValue="0") @Min(0) int page,@RequestParam(defaultValue="25") @Min(1) @Max(100) int size){return service.departmentOptions(page,size);}
     @GetMapping("/assignment-options") public PageResponse<AssignmentOption> assignmentOptions(@RequestParam UUID departmentId,
         @RequestParam(defaultValue="0") @Min(0) int page,@RequestParam(defaultValue="25") @Min(1) @Max(100) int size){return service.assignmentOptions(departmentId,page,size);}
+    @PostMapping("/{id}/close")
+    public View close(@PathVariable UUID id,@Valid @RequestBody CloseTicket request){
+        return service.close(id,request);
+    }
     @PutMapping("/{id}") public View update(@PathVariable UUID id,@Valid @RequestBody Update r){return service.update(id,r);}
     @PatchMapping("/{id}/phone") public View phone(@PathVariable UUID id,@Valid @RequestBody LinkPhone r){return service.linkPhone(id,r);}
     @GetMapping("/{id}/events") public PageResponse<EventView> events(@PathVariable UUID id,@RequestParam(defaultValue="0") @Min(0) int page,@RequestParam(defaultValue="25") @Min(1) @Max(100) int size){return service.events(id,page,size);}

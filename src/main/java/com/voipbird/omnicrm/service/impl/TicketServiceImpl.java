@@ -106,6 +106,33 @@ public class TicketServiceImpl implements TicketService {
         audit.record(transfer?"TRANSFER_DEPARTMENT":"ASSIGN_TICKET","TICKET",id);
         return view(t);
     }
+    // TicketAccess limits ordinary staff to their own active department and assigned tickets.
+    @Transactional @PreAuthorize("hasRole('SUPER_ADMIN') or hasAuthority('TICKETS:READ')")
+    public View close(UUID id,CloseTicket request){
+        var t=lockedForRouting(id,request.version());
+        if(t.getStatus()==TicketStatus.CLOSED)throw ApiException.conflict("Ticket is already closed");
+        t.setStatus(TicketStatus.CLOSED);
+        t.touch();
+        tickets.flush();
+        saveResolution(t,request.notes());
+        audit.record("UPDATE","TICKET",id);
+        audit.record(t.getCustomerType()==CustomerType.LEAD?"CLOSE_LEAD_TICKET":"CLOSE_TICKET","TICKET",id);
+        return view(t);
+    }
+
+    private void saveResolution(Ticket ticket,String text){
+        if(text==null||text.isBlank())return;
+        var note=new CommunicationEvent();
+        note.setTicket(ticket);
+        note.setChannel(ticket.getChannel());
+        note.setEventType("RESOLUTION_NOTE");
+        var actor=CurrentUser.require();
+        note.setAgentUserId(actor.id());
+        note.setFromAddress(actor.displayName());
+        note.setMessageBody(text.strip());
+        note.setOccurredAt(java.time.Instant.now());
+        events.save(note);
+    }
     @Transactional @PreAuthorize("hasRole('SUPER_ADMIN') or hasAuthority('TICKETS:UPDATE')") public View update(UUID id,Update r){
         var t=lockedForRouting(id,r.version());if(t.getStatus()==TicketStatus.CLOSED&&r.status()!=TicketStatus.CLOSED&&!CurrentUser.isSuperAdmin(CurrentUser.require()))throw ApiException.conflict("Only the system administrator can reopen closed tickets");
         boolean resolving=active(t.getStatus()) && r.status()==TicketStatus.RESOLVED;
@@ -116,12 +143,8 @@ public class TicketServiceImpl implements TicketService {
         boolean priorityChanged=t.getPriority()!=r.priority();boolean ownerChanged=!Objects.equals(t.getAssignedUser()==null?null:t.getAssignedUser().getId(),r.assignedUserId());
         if(ownerChanged&&!CurrentUser.isSuperAdmin(CurrentUser.require()))throw ApiException.forbidden();
         t.setSubject(r.subject().trim());t.setPriority(r.priority());t.setStatus(r.status());t.setAssignedUser(access.assignee(r.assignedUserId(),t.getDepartment().getId()));t.touch();tickets.flush();audit.record("UPDATE","TICKET",id);
-        if(!reopening && !active(r.status()) && r.notes()!=null&&!r.notes().isBlank()){
-            var note=new CommunicationEvent();
-            note.setTicket(t);note.setChannel(t.getChannel());note.setEventType("RESOLUTION_NOTE");
-            var actor=CurrentUser.require();
-            note.setAgentUserId(actor.id());note.setFromAddress(actor.displayName());
-            note.setMessageBody(r.notes().strip());note.setOccurredAt(java.time.Instant.now());events.save(note);
+        if(!reopening && !active(r.status())){
+            saveResolution(t,r.notes());
         }
         if(resolving)audit.record("RESOLVE_TICKET","TICKET",id);
         if(closing)audit.record(leadClosing?"CLOSE_LEAD_TICKET":"CLOSE_TICKET","TICKET",id);

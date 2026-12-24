@@ -9,6 +9,7 @@ public final class TicketDtos {
         @NotBlank @Size(max=250) String subject,@Size(max=40) String phone,@Email @Size(max=254) String email,@Size(max=250) String contactHandle,
         @NotBlank @Size(max=80) String eventType,@Size(max=250) String fromAddress,@Size(max=250) String toAddress,@Size(max=16000) String messageBody,
         @Pattern(regexp="[0-9]{3,8}") String agentExtension,@PositiveOrZero Long durationSeconds,@Size(max=1000) String recordingRef,@NotNull Instant occurredAt){@Override public String toString(){return "TicketCreate[redacted]";}}
+    public record CloseTicket(@NotNull @PositiveOrZero Long version,@Size(max=4000) String notes){}
     public record Update(@NotBlank @Size(max=250) String subject,@NotNull Priority priority,@NotNull TicketStatus status,UUID assignedUserId,@NotNull @PositiveOrZero Long version,@Size(max=4000) String notes){}
     public record PriorityUpdate(@NotNull Priority priority,@NotNull @PositiveOrZero Long version){}
     public record AssignmentUpdate(@NotNull UUID departmentId,UUID assignedUserId,@NotNull @PositiveOrZero Long version){}
