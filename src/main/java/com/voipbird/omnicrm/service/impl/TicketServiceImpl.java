@@ -111,6 +111,7 @@ public class TicketServiceImpl implements TicketService {
     public View close(UUID id,CloseTicket request){
         var t=lockedForRouting(id,request.version());
         if(t.getStatus()==TicketStatus.CLOSED)throw ApiException.conflict("Ticket is already closed");
+        requireResolution(request.notes());
         t.setStatus(TicketStatus.CLOSED);
         t.touch();
         tickets.flush();
@@ -118,6 +119,10 @@ public class TicketServiceImpl implements TicketService {
         audit.record("UPDATE","TICKET",id);
         audit.record(t.getCustomerType()==CustomerType.LEAD?"CLOSE_LEAD_TICKET":"CLOSE_TICKET","TICKET",id);
         return view(t);
+    }
+
+    private static void requireResolution(String text){
+        if(text==null||text.isBlank())throw ApiException.bad("Enter resolution notes describing what you fixed.");
     }
 
     private void saveResolution(Ticket ticket,String text){
@@ -137,6 +142,7 @@ public class TicketServiceImpl implements TicketService {
         var t=lockedForRouting(id,r.version());if(t.getStatus()==TicketStatus.CLOSED&&r.status()!=TicketStatus.CLOSED&&!CurrentUser.isSuperAdmin(CurrentUser.require()))throw ApiException.conflict("Only the system administrator can reopen closed tickets");
         boolean resolving=active(t.getStatus()) && r.status()==TicketStatus.RESOLVED;
         boolean closing=t.getStatus()!=TicketStatus.CLOSED&&r.status()==TicketStatus.CLOSED;
+        if(t.getStatus()!=r.status()&&!active(r.status()))requireResolution(r.notes());
         boolean leadClosing=closing&&t.getCustomerType()==CustomerType.LEAD;
         boolean reopening=!active(t.getStatus())&&active(r.status());
         if(reopening&&assignments.hasActiveDuplicate(id,t.getDepartment().getId()))throw ApiException.conflict("An active ticket for this identity already exists");

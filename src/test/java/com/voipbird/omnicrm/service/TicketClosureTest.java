@@ -50,13 +50,17 @@ class TicketClosureTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.NullAndEmptySource
     @org.junit.jupiter.params.provider.ValueSource(strings="   ")
-    void ownerCanCloseWithoutCreatingAnEmptyNote(String notes){
+    void rejectMissingNotesOnBothPaths(String notes){
         var request=new CloseTicket(0L,notes);
         try(var factory=jakarta.validation.Validation.buildDefaultValidatorFactory()){
-            assertTrue(factory.getValidator().validate(request).isEmpty());
+            assertFalse(factory.getValidator().validate(request).isEmpty());
         }
-        service.close(id,request);
-        assertEquals(TicketStatus.CLOSED,ticket.getStatus());
+        assertThrows(ApiException.class,()->service.close(id,request));
+        for(var status:List.of(TicketStatus.CLOSED,TicketStatus.RESOLVED)){
+            var edit=new com.voipbird.omnicrm.dto.TicketDtos.Update("Issue",Priority.NORMAL,status,agent,0L,notes);
+            assertThrows(ApiException.class,()->service.update(id,edit));
+        }
+        assertEquals(TicketStatus.OPEN,ticket.getStatus());
         verifyNoInteractions(events);
     }
     @Test void otherOwnerAndStaleVersionsCannotClose(){
