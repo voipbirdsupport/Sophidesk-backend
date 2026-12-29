@@ -31,11 +31,15 @@ public class EmployeePayrollController {
 
     public enum LeaveKind { ANNUAL, SICK, UNPAID, OTHER }
     public record LeaveInput(@NotNull LeaveKind kind, @NotNull LocalDate startsOn,
-                             @NotNull LocalDate endsOn, @Size(max=500) String note) {}
+                             @NotNull LocalDate endsOn, @NotBlank @Size(max=500) String note) {}
     public record Review(@NotNull Boolean approved) {}
     public record PayInput(@NotNull @PositiveOrZero @Digits(integer=14,fraction=2) BigDecimal amount,
                            LocalDate paidOn, @Min(0) Long version) {}
-    private record Employee(UUID id, LocalDate joined, LocalDate exited, LocalDate archived, String currency) {}
+    public record RunRow(@NotNull UUID employeeId,
+                         @NotNull @PositiveOrZero @Digits(integer=14,fraction=2) BigDecimal amount,
+                         @Min(0) Long version, @NotNull @Min(0) Long employeeVersion) {}
+    public record RunInput(@NotNull LocalDate paidOn, @NotEmpty List<@Valid @NotNull RunRow> rows) {}
+    private record Employee(UUID id, LocalDate joined, LocalDate exited, LocalDate archived, String currency,long version) {}
 
     @GetMapping("/me")
     public ResponseEntity<Map<String,Object>> self() {
@@ -59,9 +63,9 @@ public class EmployeePayrollController {
         var profile=lockEmployee(employee,false);
         if (!db.queryForList("SELECT id FROM employees WHERE id=? AND user_id=?",UUID.class,employee,
             CurrentUser.require().id()).contains(employee)) throw ApiException.forbidden();
-        if (input.startsOn().isBefore(profile.joined()) || input.endsOn().isBefore(input.startsOn())
+        if (input.startsOn().getYear()<1900 || input.endsOn().getYear()>9998
+            || input.startsOn().isBefore(profile.joined()) || input.endsOn().isBefore(input.startsOn())
             || input.endsOn().isAfter(input.startsOn().plusDays(365))
-            || input.startsOn().getYear()<1900 || input.endsOn().getYear()>9998
             || (profile.exited()!=null && input.endsOn().isAfter(profile.exited())))
             throw ApiException.bad("Choose a valid leave range within employment and up to 366 days.");
         if (Boolean.TRUE.equals(db.queryForObject("""
@@ -72,7 +76,7 @@ public class EmployeePayrollController {
         return db.queryForObject("""
             INSERT INTO employee_leave_requests(employee_id,kind,starts_on,ends_on,note)
             VALUES (?,?,?,?,?) RETURNING id
-            """,UUID.class,employee,input.kind().name(),input.startsOn(),input.endsOn(),input.note());
+            """,UUID.class,employee,input.kind().name(),input.startsOn(),input.endsOn(),input.note().strip());
     }
 
     @GetMapping("/leave")
@@ -97,10 +101,13 @@ public class EmployeePayrollController {
     @GetMapping("/run")
     @PreAuthorize("hasRole('SUPER_ADMIN')")
     public ResponseEntity<List<Map<String,Object>>> run(@RequestParam String month) {
-        var from=period(month);
+        return privateResponse(runRows(period(month)));
+    }
+
+    private List<Map<String,Object>> runRows(LocalDate from) {
         var to=from.plusMonths(1).minusDays(1);
-        return privateResponse(db.queryForList("""
-            SELECT e.id,e.name,e.salary AS "baseSalary",e.currency AS "baseCurrency",coalesce(p.currency,e.currency) AS currency,
+        return db.queryForList("""
+            SELECT e.id,e.name,e.version AS "employeeVersion",e.salary AS "baseSalary",e.currency AS "baseCurrency",coalesce(p.currency,e.currency) AS currency,
                 p.amount,p.paid_on AS "paidOn",p.version,
                 coalesce(l.approved,0) AS "approvedDays",coalesce(l.unpaid,0) AS "unpaidDays"
             FROM employees e
@@ -115,7 +122,31 @@ public class EmployeePayrollController {
                 (e.joined_on<=? AND (e.exited_on IS NULL OR e.exited_on>=?)
                     AND (e.archived_at IS NULL OR (e.archived_at AT TIME ZONE 'Asia/Dubai')::date>=?))
             ORDER BY lower(e.name),e.id
-            """,from,to,from,to,from,to,from,to,from,from));
+            """,from,to,from,to,from,to,from,to,from,from);
+    }
+
+    @PostMapping("/run")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @Transactional
+    public int runPay(@RequestParam String month,@Valid @RequestBody RunInput input) {
+        var from=period(month);
+        var submitted=new java.util.TreeMap<UUID,RunRow>();
+        for (var row:input.rows()) {
+            if (submitted.put(row.employeeId(),row)!=null) throw ApiException.bad("An employee is listed twice.");
+        }
+        var unpaid=new java.util.HashSet<UUID>();
+        for (var row:runRows(from)) {
+            if (row.get("paidOn")==null) unpaid.add((UUID)row.get("id"));
+        }
+        if (!unpaid.equals(submitted.keySet()))
+            throw ApiException.conflict("The unpaid employee list changed. Refresh this month before running pay.");
+        for (var row:submitted.values()) {
+            var employee=lockEmployee(row.employeeId(),true);
+            if (employee.version()!=row.employeeVersion())
+                throw ApiException.conflict("An employee record changed. Refresh this month before running pay.");
+            savePay(employee,from,new PayInput(row.amount(),input.paidOn(),row.version()));
+        }
+        return submitted.size();
     }
 
     @PutMapping("/run/{id}")
@@ -123,7 +154,11 @@ public class EmployeePayrollController {
     @Transactional
     public void save(@PathVariable UUID id,@RequestParam String month,@Valid @RequestBody PayInput input) {
         var from=period(month);
-        var employee=lockEmployee(id,true);
+        savePay(lockEmployee(id,true),from,input);
+    }
+
+    private void savePay(Employee employee,LocalDate from,PayInput input) {
+        var id=employee.id();
         var to=from.plusMonths(1).minusDays(1);
         if (employee.joined().isAfter(to) || (employee.exited()!=null && employee.exited().isBefore(from))
             || (employee.archived()!=null && employee.archived().isBefore(from)))
@@ -156,10 +191,10 @@ public class EmployeePayrollController {
 
     private Employee lockEmployee(UUID id,boolean includeArchived) {
         return db.query("""
-            SELECT id,joined_on,exited_on,(archived_at AT TIME ZONE 'Asia/Dubai')::date AS archived_on,currency
+            SELECT id,joined_on,exited_on,(archived_at AT TIME ZONE 'Asia/Dubai')::date AS archived_on,currency,version
             FROM employees WHERE id=? AND (? OR archived_at IS NULL) FOR UPDATE
             """,(r,n)->new Employee(id,r.getObject("joined_on",LocalDate.class),r.getObject("exited_on",LocalDate.class),
-                r.getObject("archived_on",LocalDate.class),r.getString("currency")),id,includeArchived)
+                r.getObject("archived_on",LocalDate.class),r.getString("currency"),r.getLong("version")),id,includeArchived)
             .stream().findFirst().orElseThrow(()->ApiException.notFound("Employee"));
     }
 
