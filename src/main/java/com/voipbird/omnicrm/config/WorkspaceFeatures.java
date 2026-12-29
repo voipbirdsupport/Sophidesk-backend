@@ -74,7 +74,8 @@ class WorkspaceFeatureRoutes implements WebMvcConfigurer {
     public void addInterceptors(InterceptorRegistry registry) {
         gate(registry, WorkspaceFeatures.Feature.SALES, "/api/v1/sales", "/api/v1/sales/**",
             "/api/v1/sales-pipeline", "/api/v1/sales-pipeline/**", "/api/v1/inventory", "/api/v1/inventory/**");
-        gate(registry, WorkspaceFeatures.Feature.EMPLOYEES, "/api/v1/employees", "/api/v1/employees/**");
+        gate(registry, WorkspaceFeatures.Feature.EMPLOYEES, "/api/v1/employees", "/api/v1/employees/**",
+            "/api/v1/employee-payroll", "/api/v1/employee-payroll/**");
         gate(registry, WorkspaceFeatures.Feature.ATTENDANCE, "/api/v1/attendance", "/api/v1/attendance/**");
     }
 
