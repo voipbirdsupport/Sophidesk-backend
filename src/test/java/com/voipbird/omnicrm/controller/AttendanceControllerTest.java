@@ -32,7 +32,7 @@ class AttendanceControllerTest {
     }
 
     private Shift shift(Instant endedAt) {
-        return new Shift(UUID.randomUUID(), "Test employee", start, endedAt, LocalTime.of(9,0), LocalTime.of(18,0));
+        return new Shift(UUID.randomUUID(), UUID.randomUUID(), "Test employee", start, endedAt, LocalTime.of(9,0), LocalTime.of(18,0));
     }
 
     private Event event(Action action, long afterSeconds) {
