@@ -129,7 +129,7 @@ public class EmployeePayrollController {
     @PreAuthorize("hasRole('SUPER_ADMIN')")
     @Transactional
     public int runPay(@RequestParam String month,@Valid @RequestBody RunInput input) {
-        var from=period(month);
+        var from=payablePeriod(month);
         var submitted=new java.util.TreeMap<UUID,RunRow>();
         for (var row:input.rows()) {
             if (submitted.put(row.employeeId(),row)!=null) throw ApiException.bad("An employee is listed twice.");
@@ -153,7 +153,7 @@ public class EmployeePayrollController {
     @PreAuthorize("hasRole('SUPER_ADMIN')")
     @Transactional
     public void save(@PathVariable UUID id,@RequestParam String month,@Valid @RequestBody PayInput input) {
-        var from=period(month);
+        var from=payablePeriod(month);
         savePay(lockEmployee(id,true),from,input);
     }
 
@@ -201,8 +201,15 @@ public class EmployeePayrollController {
     private static LocalDate period(String value) {
         if (!value.matches("[0-9]{4}-(0[1-9]|1[0-2])")) throw ApiException.bad("Choose a payroll month.");
         var month=YearMonth.parse(value);
-        if (month.getYear()<1900 || month.isAfter(YearMonth.now(OFFICE_ZONE))) throw ApiException.bad("Choose the current or a previous month.");
+        if (month.getYear()<1900 || month.getYear()>9998) throw ApiException.bad("Choose a month between 1900 and 9998.");
         return month.atDay(1);
+    }
+
+    private static LocalDate payablePeriod(String month) {
+        var period=period(month);
+        if (YearMonth.from(period).isAfter(YearMonth.now(OFFICE_ZONE)))
+            throw ApiException.bad("Future months can be previewed before payroll is recorded.");
+        return period;
     }
 
     private static <T> ResponseEntity<T> privateResponse(T body) {
