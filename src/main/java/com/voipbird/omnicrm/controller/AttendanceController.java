@@ -28,12 +28,12 @@ public class AttendanceController {
     public record Office(@NotNull LocalTime opensAt,@NotNull LocalTime closesAt) {}
     public record Position(@NotNull Action action,@NotNull Double latitude,@NotNull Double longitude,@NotNull Double accuracy) {}
     public record Event(Action action,Instant at,double latitude,double longitude,double accuracy) {}
-    public record Shift(UUID id,String employee,Instant startedAt,Instant endedAt,LocalTime officeOpens,LocalTime officeCloses) {}
+    public record Shift(UUID id,UUID employeeId,String employee,Instant startedAt,Instant endedAt,LocalTime officeOpens,LocalTime officeCloses) {}
     public record Report(Shift shift,long workedSeconds,long breakSeconds,List<Event> events) {}
     public record Self(boolean linked,boolean eligible,Office office,Report current) {}
     private record Employee(UUID id,String name,LocalDate joined,LocalDate exited) {}
     private static final RowMapper<Shift> SHIFT = (r,n) -> new Shift(r.getObject("id",UUID.class),
-        r.getString("name"),r.getObject("started_at",OffsetDateTime.class).toInstant(),
+        r.getObject("employee_id",UUID.class),r.getString("name"),r.getObject("started_at",OffsetDateTime.class).toInstant(),
         r.getObject("ended_at",OffsetDateTime.class)==null?null:r.getObject("ended_at",OffsetDateTime.class).toInstant(),
         r.getObject("office_opens",LocalTime.class),r.getObject("office_closes",LocalTime.class));
     private static Event event(java.sql.ResultSet r) throws java.sql.SQLException {
@@ -84,14 +84,14 @@ public class AttendanceController {
                 INSERT INTO attendance_shifts(employee_id,started_at,office_opens,office_closes)
                 VALUES (?,?,?,?) RETURNING id
                 """, UUID.class,employee.id(),at,office.opensAt(),office.closesAt());
-            shift = new Shift(shiftId,employee.name(),now,null,office.opensAt(),office.closesAt());
+            shift = new Shift(shiftId,employee.id(),employee.name(),now,null,office.opensAt(),office.closesAt());
         } else {
             if (shift==null) throw ApiException.conflict("Clock in before taking an attendance action.");
             if (input.action()==Action.BREAK && last==Action.BREAK) throw ApiException.conflict("A break is already running.");
             if (input.action()==Action.RESUME && last!=Action.BREAK) throw ApiException.conflict("There is no break to resume.");
             if (input.action()==Action.CLOCK_OUT) {
                 db.update("UPDATE attendance_shifts SET ended_at=? WHERE id=?",at,shift.id());
-                shift = new Shift(shift.id(),shift.employee(),shift.startedAt(),now,shift.officeOpens(),shift.officeCloses());
+                shift = new Shift(shift.id(),shift.employeeId(),shift.employee(),shift.startedAt(),now,shift.officeOpens(),shift.officeCloses());
             }
         }
         db.update("""
