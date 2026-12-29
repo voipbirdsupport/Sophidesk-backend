@@ -46,9 +46,9 @@ public class TodoController {
     @GetMapping
     @Transactional(readOnly = true)
     public PageResponse<JsonNode> list(@RequestParam(defaultValue = "false") boolean completed,
-                                       @RequestParam(defaultValue = "0") @Min(0) int page) {
+                                       @RequestParam(defaultValue = "0") @Min(0) int page,
+                                       @RequestParam(defaultValue = "25") @Min(1) @Max(100) int size) {
         var actor = CurrentUser.require().id();
-        int size = 25;
         String where = " FROM workspace_todos t WHERE " + VISIBLE + " AND (t.completed_at IS NOT NULL)=?";
         long total = db.queryForObject("SELECT count(*)" + where, Long.class, actor, actor, completed);
         var items = db.query("""
