@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.List;
@@ -25,6 +26,8 @@ import java.util.UUID;
 @RequestMapping("/api/v1/employee-payroll")
 @RequiredArgsConstructor
 public class EmployeePayrollController {
+    private static final String LEAVE_READ = "hasRole('SUPER_ADMIN') or hasAuthority('LEAVE_REVIEW:READ')";
+    private static final String LEAVE_UPDATE = "hasRole('SUPER_ADMIN') or (hasAuthority('LEAVE_REVIEW:READ') and hasAuthority('LEAVE_REVIEW:UPDATE'))";
     private static final ZoneId OFFICE_ZONE = ZoneId.of("Asia/Dubai");
     private final JdbcTemplate db;
     private final AuditService audit;
@@ -39,7 +42,10 @@ public class EmployeePayrollController {
                          @NotNull @PositiveOrZero @Digits(integer=14,fraction=2) BigDecimal amount,
                          @Min(0) Long version, @NotNull @Min(0) Long employeeVersion) {}
     public record RunInput(@NotNull LocalDate paidOn, @NotEmpty List<@Valid @NotNull RunRow> rows) {}
-    private record Employee(UUID id, LocalDate joined, LocalDate exited, LocalDate archived, String currency,long version) {}
+    public record PendingLeave(UUID id,String name,String kind,LocalDate startsOn,LocalDate endsOn,OffsetDateTime requestedAt) {}
+    public record LeaveAlerts(long pendingCount,List<PendingLeave> items) {}
+    private record Employee(UUID id, LocalDate joined, LocalDate exited, LocalDate archived, String currency,
+                            BigDecimal salary,long version) {}
 
     @GetMapping("/me")
     public ResponseEntity<Map<String,Object>> self() {
@@ -48,7 +54,8 @@ public class EmployeePayrollController {
         if (employee.isEmpty()) return privateResponse(Map.of("linked",false,"leave",List.of(),"earnings",List.of()));
         var id=employee.getFirst();
         var earnings=db.queryForList("""
-            SELECT period,amount,currency,paid_on AS "paidOn"
+            SELECT period::text,amount,currency,paid_on::text AS "paidOn",
+                CASE WHEN base_amount IS NOT NULL THEN greatest(base_amount-amount,0) END AS "deduction"
             FROM employee_payroll WHERE employee_id=? AND paid_on IS NOT NULL ORDER BY period DESC LIMIT 12
             """,id);
         return privateResponse(Map.of("linked",true,"leave",leaveRows("WHERE l.employee_id=?",id),"earnings",earnings));
@@ -80,13 +87,28 @@ public class EmployeePayrollController {
     }
 
     @GetMapping("/leave")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize(LEAVE_READ)
     public ResponseEntity<List<Map<String,Object>>> requests() {
         return privateResponse(leaveRows(""));
     }
 
+    @GetMapping("/leave/alerts")
+    @PreAuthorize(LEAVE_READ)
+    @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public ResponseEntity<LeaveAlerts> leaveAlerts() {
+        long count=db.queryForObject("SELECT count(*) FROM employee_leave_requests WHERE status='PENDING'",Long.class);
+        var items=db.query("""
+            SELECT l.id,e.name,l.kind,l.starts_on,l.ends_on,l.requested_at
+            FROM employee_leave_requests l JOIN employees e ON e.id=l.employee_id
+            WHERE l.status='PENDING' ORDER BY l.requested_at DESC,l.id LIMIT 5
+            """,(r,n)->new PendingLeave(r.getObject("id",UUID.class),r.getString("name"),
+            r.getString("kind"),r.getObject("starts_on",LocalDate.class),r.getObject("ends_on",LocalDate.class),
+            r.getObject("requested_at",OffsetDateTime.class)));
+        return privateResponse(new LeaveAlerts(count,items));
+    }
+
     @PostMapping("/leave/{id}/review")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize(LEAVE_UPDATE)
     @Transactional
     public void review(@PathVariable UUID id,@Valid @RequestBody Review review) {
         if (db.update("""
@@ -108,7 +130,7 @@ public class EmployeePayrollController {
         var to=from.plusMonths(1).minusDays(1);
         return db.queryForList("""
             SELECT e.id,e.name,e.version AS "employeeVersion",e.salary AS "baseSalary",e.currency AS "baseCurrency",coalesce(p.currency,e.currency) AS currency,
-                p.amount,p.paid_on AS "paidOn",p.version,
+                p.amount,p.paid_on::text AS "paidOn",p.version,
                 coalesce(l.approved,0) AS "approvedDays",coalesce(l.unpaid,0) AS "unpaidDays"
             FROM employees e
             LEFT JOIN employee_payroll p ON p.employee_id=e.id AND p.period=?
@@ -169,14 +191,15 @@ public class EmployeePayrollController {
         int written;
         if (input.version()==null) {
             written=db.update("""
-                INSERT INTO employee_payroll(employee_id,period,currency,amount,paid_on) VALUES (?,?,?,?,?)
+                INSERT INTO employee_payroll(employee_id,period,currency,amount,paid_on,base_amount) VALUES (?,?,?,?,?,?)
                 ON CONFLICT DO NOTHING
-                """,id,from,employee.currency(),input.amount(),input.paidOn());
+                """,id,from,employee.currency(),input.amount(),input.paidOn(),employee.salary());
         } else {
             written=db.update("""
-                UPDATE employee_payroll SET amount=?,paid_on=?,version=version+1
+                UPDATE employee_payroll SET amount=?,paid_on=?,version=version+1,
+                    base_amount=coalesce(base_amount,CASE WHEN currency=? THEN ?::numeric END)
                 WHERE employee_id=? AND period=? AND version=? AND paid_on IS NULL
-                """,input.amount(),input.paidOn(),id,from,input.version());
+                """,input.amount(),input.paidOn(),employee.currency(),employee.salary(),id,from,input.version());
         }
         if (written!=1) throw ApiException.conflict("Payroll changed or was already recorded as paid. Refresh this month.");
         audit.record(input.paidOn()==null?"SAVE_PAYROLL":"RECORD_PAYROLL_PAID","EMPLOYEE",id);
@@ -184,17 +207,17 @@ public class EmployeePayrollController {
 
     private List<Map<String,Object>> leaveRows(String condition,Object... args) {
         return db.queryForList("""
-            SELECT l.id,e.name,l.kind,l.starts_on AS "startsOn",l.ends_on AS "endsOn",l.note,l.status
+            SELECT l.id,e.name,l.kind,l.starts_on::text AS "startsOn",l.ends_on::text AS "endsOn",l.note,l.status
             FROM employee_leave_requests l JOIN employees e ON e.id=l.employee_id
             """+condition+" ORDER BY (l.status='PENDING') DESC,l.requested_at DESC,l.id",args);
     }
 
     private Employee lockEmployee(UUID id,boolean includeArchived) {
         return db.query("""
-            SELECT id,joined_on,exited_on,(archived_at AT TIME ZONE 'Asia/Dubai')::date AS archived_on,currency,version
+            SELECT id,joined_on,exited_on,(archived_at AT TIME ZONE 'Asia/Dubai')::date AS archived_on,currency,salary,version
             FROM employees WHERE id=? AND (? OR archived_at IS NULL) FOR UPDATE
             """,(r,n)->new Employee(id,r.getObject("joined_on",LocalDate.class),r.getObject("exited_on",LocalDate.class),
-                r.getObject("archived_on",LocalDate.class),r.getString("currency"),r.getLong("version")),id,includeArchived)
+                r.getObject("archived_on",LocalDate.class),r.getString("currency"),r.getBigDecimal("salary"),r.getLong("version")),id,includeArchived)
             .stream().findFirst().orElseThrow(()->ApiException.notFound("Employee"));
     }
 
