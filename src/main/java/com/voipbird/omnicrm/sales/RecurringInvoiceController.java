@@ -1,6 +1,7 @@
 package com.voipbird.omnicrm.sales;
 
 import com.voipbird.omnicrm.exception.ApiException;
+import com.voipbird.omnicrm.config.WorkspaceFeatures;
 import com.voipbird.omnicrm.service.AuditService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
@@ -29,6 +30,7 @@ public class RecurringInvoiceController {
     private final JdbcTemplate db;
     private final AuditService audit;
     private final Clock clock;
+    private final WorkspaceFeatures features;
 
     public enum Frequency { WEEKLY, MONTHLY, QUARTERLY, YEARLY }
     public record Create(@NotNull Frequency frequency, @NotNull LocalDate firstDate) {}
@@ -89,6 +91,7 @@ public class RecurringInvoiceController {
     @Scheduled(fixedDelayString = "${app.sales.invoice-schedule-poll-ms:60000}")
     @Transactional
     public void generateDueDrafts() {
+        if (!features.enabled(WorkspaceFeatures.Feature.SALES)) return;
         var today = LocalDate.now(clock.withZone(DUBAI));
         var invoices = db.queryForList("""
             WITH due AS (
