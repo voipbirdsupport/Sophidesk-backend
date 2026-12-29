@@ -4,5 +4,6 @@ import com.voipbird.omnicrm.dto.PageResponse;
 import java.util.UUID;
 public interface UserService {
     UserView create(UserCreate r);UserView get(UUID id);PageResponse<UserView> list(int page,int size);UserView update(UUID id,UserUpdate r);void delete(UUID id);void resetPassword(UUID id,PasswordReset r);
+    UserView updateAdminRoles(UUID id,UserRoleUpdate r);
     void setDepartment(UUID userId,UUID departmentId,boolean add);PageResponse<UserView> departmentMembers(UUID id,int page,int size);
 }
