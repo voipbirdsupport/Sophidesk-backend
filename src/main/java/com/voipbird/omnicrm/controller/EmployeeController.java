@@ -2,6 +2,8 @@ package com.voipbird.omnicrm.controller;
 
 import com.voipbird.omnicrm.exception.ApiException;
 import com.voipbird.omnicrm.service.AuditService;
+import com.voipbird.omnicrm.util.CredentialCipher;
+import tools.jackson.databind.json.JsonMapper;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import lombok.RequiredArgsConstructor;
@@ -17,6 +19,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
 
@@ -28,34 +31,47 @@ public class EmployeeController {
     private static final int MAX_DOCUMENT = 5 * 1024 * 1024;
     private final JdbcTemplate db;
     private final AuditService audit;
+    private final CredentialCipher cipher;
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     public record Details(@NotBlank @Size(max = 150) String name, @Email @Size(max = 254) String email,
                           @Size(max = 60) String phone, @Size(max = 120) String department,
                           @Size(max = 120) String jobTitle, @NotNull LocalDate joinedOn,
                           LocalDate exitedOn, UUID userId, @Size(max = 4000) String notes,
                           @PositiveOrZero @Digits(integer = 14, fraction = 2) BigDecimal salary,
-                          @NotBlank @Pattern(regexp = "[A-Z]{3}") String currency) {}
+                          @NotBlank @Pattern(regexp = "[A-Z]{3}") String currency, @Valid BankDetails bankDetails) {}
+    public record BankDetails(@NotBlank @Size(max=180) String bank, @NotBlank @Size(max=150) String accountHolder,
+                              @NotBlank @Size(max=45) String iban) {}
     public record Employee(UUID id, Details details, long version) {}
     public record Document(UUID id, String filename, String mediaType, int size) {}
-    public record User(UUID id, String name) {}
+    public record User(UUID id, String name, String email, String department) {}
+    public record IncrementInput(@NotNull @Positive @Digits(integer = 14, fraction = 2) BigDecimal amount,
+                                 @NotNull LocalDate effectiveOn) {}
+    public record SalaryIncrement(UUID id, BigDecimal amount, LocalDate effectiveOn,
+                                  BigDecimal previousSalary, BigDecimal newSalary, String currency) {}
 
     private static final RowMapper<Employee> EMPLOYEE = (r, n) -> new Employee(
         r.getObject("id", UUID.class), new Details(r.getString("name"), r.getString("email"),
         r.getString("phone"), r.getString("department"), r.getString("job_title"),
         r.getObject("joined_on", LocalDate.class), r.getObject("exited_on", LocalDate.class),
         r.getObject("user_id", UUID.class), r.getString("notes"), r.getBigDecimal("salary"),
-        r.getString("currency")), r.getLong("version"));
+        r.getString("currency"),null), r.getLong("version"));
 
     @GetMapping
     public List<Employee> list() {
-        return db.query("SELECT * FROM employees ORDER BY lower(name),id", EMPLOYEE);
+        return db.query("SELECT * FROM employees WHERE archived_at IS NULL ORDER BY lower(name),id", EMPLOYEE);
     }
 
     @GetMapping("/users")
     public List<User> users() {
         return db.query("""
-            SELECT id,display_name FROM app_users WHERE active AND deleted_at IS NULL ORDER BY lower(display_name),id
-            """, (r,n) -> new User(r.getObject(1,UUID.class),r.getString(2)));
+            SELECT u.id,u.display_name,u.email,
+                (SELECT CASE WHEN count(*)=1 THEN min(d.name) END
+                   FROM user_departments ud JOIN departments d ON d.id=ud.department_id
+                   WHERE ud.user_id=u.id AND d.active) AS department
+            FROM app_users u WHERE u.active AND u.deleted_at IS NULL ORDER BY lower(u.display_name),u.id
+            """, (r,n) -> new User(r.getObject("id",UUID.class),r.getString("display_name"),
+                r.getString("email"),r.getString("department")));
     }
 
     @PostMapping
@@ -66,6 +82,7 @@ public class EmployeeController {
             INSERT INTO employees(name,email,phone,department,job_title,joined_on,exited_on,user_id,notes,salary,currency)
             VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id
             """, UUID.class, fields(input));
+        saveBankDetails(id,input.bankDetails());
         audit.record("CREATE", "EMPLOYEE", id);
         return id;
     }
@@ -73,7 +90,7 @@ public class EmployeeController {
     @PutMapping("/{id}")
     @Transactional
     public void update(@PathVariable UUID id, @RequestParam @Min(0) long version, @Valid @RequestBody Details input) {
-        var current = db.query("SELECT * FROM employees WHERE id=? FOR UPDATE", EMPLOYEE,id)
+        var current = db.query("SELECT * FROM employees WHERE id=? AND archived_at IS NULL FOR UPDATE", EMPLOYEE,id)
             .stream().findFirst().orElseThrow(() -> ApiException.notFound("Employee"));
         if (current.version()!=version) throw ApiException.conflict("Employee record changed. Refresh before saving.");
         if (!java.util.Objects.equals(input.userId(), current.details().userId()) && Boolean.TRUE.equals(db.queryForObject(
@@ -88,7 +105,78 @@ public class EmployeeController {
             UPDATE employees SET name=?,email=?,phone=?,department=?,job_title=?,joined_on=?,exited_on=?,
               user_id=?,notes=?,salary=?,currency=?,version=version+1 WHERE id=? AND version=?
             """, args) != 1) throw ApiException.conflict("Employee record changed. Refresh before saving.");
+        saveBankDetails(id,input.bankDetails());
         audit.record("UPDATE", "EMPLOYEE", id);
+    }
+
+    @GetMapping("/{id}/bank-details")
+    public ResponseEntity<BankDetails> bankDetails(@PathVariable UUID id) {
+        requireEmployee(id);
+        var encrypted=db.queryForObject("SELECT bank_details_encrypted FROM employees WHERE id=?",String.class,id);
+        if (encrypted==null) return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+        var result=JSON.readValue(cipher.decrypt(encrypted,id+":employee-bank"),BankDetails.class);
+        audit.record("VIEW_BANK_DETAILS","EMPLOYEE",id);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
+    }
+
+    private void saveBankDetails(UUID id,BankDetails details) {
+        if (details==null) return;
+        var iban=details.iban().replaceAll("\\s+","").toUpperCase(java.util.Locale.ROOT);
+        if (!iban.matches("AE[0-9]{21}") || new java.math.BigInteger(iban.substring(4)+"1014"+iban.substring(2,4))
+            .mod(java.math.BigInteger.valueOf(97)).intValue()!=1) throw ApiException.bad("Enter a valid UAE IBAN.");
+        var bank=new BankDetails(details.bank().strip(),details.accountHolder().strip(),iban);
+        db.update("UPDATE employees SET bank_details_encrypted=? WHERE id=?",
+            cipher.encrypt(JSON.writeValueAsString(bank),id+":employee-bank"),id);
+        audit.record("SAVE_BANK_DETAILS","EMPLOYEE",id);
+    }
+
+    @DeleteMapping("/{id}")
+    @Transactional
+    public void archive(@PathVariable UUID id, @RequestParam @Min(0) long version) {
+        var employee = db.query("SELECT * FROM employees WHERE id=? AND archived_at IS NULL FOR UPDATE",EMPLOYEE,id)
+            .stream().findFirst().orElseThrow(() -> ApiException.notFound("Employee"));
+        if (employee.version()!=version) throw ApiException.conflict("Employee record changed. Refresh before deleting.");
+        if (Boolean.TRUE.equals(db.queryForObject("""
+            SELECT EXISTS(SELECT 1 FROM attendance_shifts WHERE employee_id=? AND ended_at IS NULL)
+            """,Boolean.class,id))) throw ApiException.conflict("Clock out before deleting the employee.");
+        db.update("UPDATE employees SET archived_at=now(),user_id=NULL,version=version+1 WHERE id=?",id);
+        audit.record("ARCHIVE","EMPLOYEE",id);
+    }
+
+    @GetMapping("/{id}/salary-increments")
+    public List<SalaryIncrement> salaryIncrements(@PathVariable UUID id) {
+        requireEmployee(id);
+        return db.query("""
+            SELECT id,amount,effective_on,previous_salary,new_salary,currency
+            FROM employee_salary_increments WHERE employee_id=? ORDER BY effective_on DESC,recorded_at DESC,id
+            """, (r,n) -> new SalaryIncrement(r.getObject("id",UUID.class),r.getBigDecimal("amount"),
+            r.getObject("effective_on",LocalDate.class),r.getBigDecimal("previous_salary"),
+            r.getBigDecimal("new_salary"),r.getString("currency")),id);
+    }
+
+    @PostMapping("/{id}/salary-increments")
+    @Transactional
+    public UUID addSalaryIncrement(@PathVariable UUID id, @RequestParam @Min(0) long version,
+                                   @Valid @RequestBody IncrementInput input) {
+        var employee = db.query("SELECT * FROM employees WHERE id=? AND archived_at IS NULL FOR UPDATE",EMPLOYEE,id)
+            .stream().findFirst().orElseThrow(() -> ApiException.notFound("Employee"));
+        if (employee.version()!=version) throw ApiException.conflict("Employee record changed. Refresh before saving.");
+        var details = employee.details();
+        if (details.salary()==null) throw ApiException.bad("Set the employee's monthly salary first.");
+        var date = input.effectiveOn();
+        if (date.isBefore(details.joinedOn()) || (details.exitedOn()!=null && date.isAfter(details.exitedOn()))
+            || date.isAfter(LocalDate.now(ZoneId.of("Asia/Dubai"))))
+            throw ApiException.bad("Choose a date during employment, up to today.");
+        var previous = details.salary();
+        var salary = previous.add(input.amount());
+        if (salary.precision()-salary.scale()>14) throw ApiException.bad("The new monthly salary is too large.");
+        var increment = db.queryForObject("""
+            INSERT INTO employee_salary_increments(employee_id,amount,effective_on,previous_salary,new_salary,currency)
+            VALUES (?,?,?,?,?,?) RETURNING id
+            """,UUID.class,id,input.amount(),date,previous,salary,details.currency());
+        db.update("UPDATE employees SET salary=?,version=version+1 WHERE id=?",salary,id);
+        audit.record("CREATE","EMPLOYEE_SALARY_INCREMENT",increment);
+        return increment;
     }
 
     @GetMapping("/{id}/documents")
@@ -103,7 +191,7 @@ public class EmployeeController {
     @PostMapping(path = "/{id}/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Transactional
     public UUID upload(@PathVariable UUID id, @RequestParam MultipartFile file) throws IOException {
-        if (db.queryForList("SELECT id FROM employees WHERE id=? FOR UPDATE", UUID.class, id).isEmpty())
+        if (db.queryForList("SELECT id FROM employees WHERE id=? AND archived_at IS NULL FOR UPDATE", UUID.class, id).isEmpty())
             throw ApiException.notFound("Employee");
         if (file.isEmpty() || file.getSize() > MAX_DOCUMENT) throw ApiException.bad("Choose a file up to 5 MB.");
         if (db.queryForObject("SELECT count(*) FROM employee_documents WHERE employee_id=?", Long.class,id) >= 30)
@@ -123,6 +211,7 @@ public class EmployeeController {
 
     @GetMapping("/{id}/documents/{document}")
     public ResponseEntity<byte[]> download(@PathVariable UUID id, @PathVariable UUID document) {
+        requireEmployee(id);
         var result = db.query("""
             SELECT filename,content FROM employee_documents WHERE employee_id=? AND id=?
             """, (r,n) -> ResponseEntity.ok().cacheControl(CacheControl.noStore())
@@ -135,7 +224,7 @@ public class EmployeeController {
     }
 
     private void requireEmployee(UUID id) {
-        if (db.queryForList("SELECT id FROM employees WHERE id=?",UUID.class,id).isEmpty())
+        if (db.queryForList("SELECT id FROM employees WHERE id=? AND archived_at IS NULL",UUID.class,id).isEmpty())
             throw ApiException.notFound("Employee");
     }
 
