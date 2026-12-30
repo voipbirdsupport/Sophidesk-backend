@@ -65,7 +65,7 @@ public class TaskReminderRepository {
               AND k.reminder_acknowledged_at IS NULL AND coalesce(k.remind_at,k.due_at) IS NOT NULL
             """;
         if (!admin) where += " AND k.assigned_user_id=:actor AND "
-            +com.voipbird.omnicrm.security.TicketVisibility.SQL;
+            +com.voipbird.omnicrm.security.TicketVisibility.SQL+"\n";
         return where+"""
             UNION ALL
             SELECT r.id,NULL,NULL,r.user_id,r.title,'NORMAL',NULL,r.remind_at,0,NULL,u.display_name
