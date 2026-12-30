@@ -39,6 +39,15 @@ class AttendanceControllerTest {
         assertEquals(3300, report.workedSeconds());
     }
 
+    @Test
+    void classifiesTheReportedAccuracyCircleAgainstTheOfficeBoundary() {
+        var office = new Office(LocalTime.of(9,0), LocalTime.of(18,0), 25.283789, 55.325491, 1000);
+        assertEquals("IN_OFFICE", officeLocation(office, 25.283789, 55.325491, 20));
+        assertEquals("UNCERTAIN", officeLocation(office, 25.283789, 55.325491, 1644));
+        assertEquals("UNCERTAIN", officeLocation(office, 25.264600, 55.327100, 1500));
+        assertEquals("OUT_OF_OFFICE", officeLocation(office, 25.264600, 55.327100, 20));
+    }
+
     private Shift shift(Instant endedAt) {
         return new Shift(UUID.randomUUID(), UUID.randomUUID(), "Test employee", start, endedAt, LocalTime.of(9,0), LocalTime.of(18,0));
     }

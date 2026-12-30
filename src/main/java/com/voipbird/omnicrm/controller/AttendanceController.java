@@ -145,7 +145,7 @@ public class AttendanceController {
             var office = office();
             var status=late(localNow,office.opensAt())?Status.ABSENT:Status.PRESENT;
             var reason=status==Status.ABSENT?"Clocked in after the 30-minute grace period.":null;
-            var location=officeLocation(office,input.latitude(),input.longitude());
+            var location=officeLocation(office,input.latitude(),input.longitude(),input.accuracy());
             var shiftId = db.queryForObject("""
                 INSERT INTO attendance_shifts(employee_id,started_at,office_opens,office_closes,status,status_reason,office_location)
                 VALUES (?,?,?,?,?,?,?) RETURNING id
@@ -228,14 +228,16 @@ public class AttendanceController {
         return now.isAfter(now.toLocalDate().atTime(opensAt).atZone(OFFICE_ZONE).plusMinutes(30));
     }
 
-    static String officeLocation(Office office,double latitude,double longitude) {
+    static String officeLocation(Office office,double latitude,double longitude,double accuracy) {
         if (office.latitude()==null) return "UNKNOWN";
         double dLat=Math.toRadians(latitude-office.latitude());
         double dLon=Math.toRadians(longitude-office.longitude());
         double a=Math.pow(Math.sin(dLat/2),2)+Math.cos(Math.toRadians(office.latitude()))
             *Math.cos(Math.toRadians(latitude))*Math.pow(Math.sin(dLon/2),2);
         double meters=6371000*2*Math.asin(Math.sqrt(Math.min(1,a)));
-        return meters<=office.radiusMeters()?"IN_OFFICE":"OUT_OF_OFFICE";
+        if (meters+accuracy<=office.radiusMeters()) return "IN_OFFICE";
+        if (meters-accuracy>office.radiusMeters()) return "OUT_OF_OFFICE";
+        return "UNCERTAIN";
     }
 
     private Employee employee(boolean lock) {
