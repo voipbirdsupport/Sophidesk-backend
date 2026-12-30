@@ -48,6 +48,7 @@ public class EmployeePayrollController {
                             BigDecimal salary,long version) {}
 
     @GetMapping("/me")
+    @PreAuthorize("hasRole('SUPER_ADMIN') or hasAuthority('EMPLOYEE_SELF:READ')")
     public ResponseEntity<Map<String,Object>> self() {
         var user=CurrentUser.require().id();
         var employee=db.queryForList("SELECT id FROM employees WHERE user_id=? AND archived_at IS NULL",UUID.class,user);
@@ -62,6 +63,7 @@ public class EmployeePayrollController {
     }
 
     @PostMapping("/leave")
+    @PreAuthorize("hasRole('SUPER_ADMIN') or (hasAuthority('EMPLOYEE_SELF:READ') and hasAuthority('EMPLOYEE_SELF:CREATE'))")
     @Transactional
     public UUID request(@Valid @RequestBody LeaveInput input) {
         var employee=db.queryForList("SELECT id FROM employees WHERE user_id=? AND archived_at IS NULL",
@@ -111,6 +113,9 @@ public class EmployeePayrollController {
     @PreAuthorize(LEAVE_UPDATE)
     @Transactional
     public void review(@PathVariable UUID id,@Valid @RequestBody Review review) {
+        var employee=db.queryForList("SELECT employee_id FROM employee_leave_requests WHERE id=?",
+            UUID.class,id).stream().findFirst().orElseThrow(()->ApiException.notFound("Leave request"));
+        lockEmployee(employee,true);
         if (db.update("""
             UPDATE employee_leave_requests
             SET status=?,reviewed_at=now(),reviewed_by=?
@@ -121,7 +126,7 @@ public class EmployeePayrollController {
     }
 
     @GetMapping("/run")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('SUPER_ADMIN') or hasAuthority('PAYROLL:READ')")
     public ResponseEntity<List<Map<String,Object>>> run(@RequestParam String month) {
         return privateResponse(runRows(period(month)));
     }
@@ -148,7 +153,7 @@ public class EmployeePayrollController {
     }
 
     @PostMapping("/run")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('SUPER_ADMIN') or (hasAuthority('PAYROLL:READ') and hasAuthority('PAYROLL:UPDATE'))")
     @Transactional
     public int runPay(@RequestParam String month,@Valid @RequestBody RunInput input) {
         var from=payablePeriod(month);
@@ -172,7 +177,7 @@ public class EmployeePayrollController {
     }
 
     @PutMapping("/run/{id}")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('SUPER_ADMIN') or (hasAuthority('PAYROLL:READ') and hasAuthority('PAYROLL:UPDATE'))")
     @Transactional
     public void save(@PathVariable UUID id,@RequestParam String month,@Valid @RequestBody PayInput input) {
         var from=payablePeriod(month);

@@ -33,7 +33,7 @@ public class AssistController {
     }
     record Room(String room,String host,String guest){}
     @PostMapping("/api/v1/tickets/{id}/assist")
-    @PreAuthorize("hasRole('SUPER_ADMIN') or (hasAuthority('TICKETS:READ') and hasAuthority('INBOX:CREATE') and hasAuthority('INBOX:READ'))")
+    @PreAuthorize("hasRole('SUPER_ADMIN') or (hasAuthority('ASSIST:CREATE') and hasAuthority('TICKETS:READ') and hasAuthority('INBOX:CREATE') and hasAuthority('INBOX:READ'))")
     public ResponseEntity<Map<String,String>> start(@PathVariable UUID id){
         var ticket=tickets.get(id);
         if(!Set.of(TicketStatus.OPEN,TicketStatus.IN_PROGRESS).contains(ticket.status()))

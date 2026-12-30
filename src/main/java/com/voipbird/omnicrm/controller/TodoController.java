@@ -23,6 +23,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/todos")
 @RequiredArgsConstructor
+@org.springframework.security.access.prepost.PreAuthorize("hasRole('SUPER_ADMIN') or hasAuthority('TODOS:READ')")
 public class TodoController {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String VISIBLE = """
@@ -70,6 +71,7 @@ public class TodoController {
     }
 
     @PostMapping
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('SUPER_ADMIN') or (hasAuthority('TODOS:READ') and hasAuthority('TODOS:CREATE'))")
     @Transactional
     public UUID create(@Valid @RequestBody Create input) {
         var actor = CurrentUser.require().id();
@@ -81,6 +83,7 @@ public class TodoController {
     }
 
     @PutMapping("/{id}/assignees")
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('SUPER_ADMIN') or (hasAuthority('TODOS:READ') and hasAuthority('TODOS:UPDATE'))")
     @Transactional
     public void assign(@PathVariable UUID id, @Valid @RequestBody Assignees input) {
         var principal = CurrentUser.require();
@@ -107,6 +110,7 @@ public class TodoController {
     }
 
     @PatchMapping("/{id}/completion")
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('SUPER_ADMIN') or (hasAuthority('TODOS:READ') and hasAuthority('TODOS:UPDATE'))")
     @Transactional
     public void complete(@PathVariable UUID id, @Valid @RequestBody Completion input) {
         var principal = CurrentUser.require();

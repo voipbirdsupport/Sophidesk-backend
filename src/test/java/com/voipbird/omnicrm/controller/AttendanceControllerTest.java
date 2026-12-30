@@ -31,6 +31,14 @@ class AttendanceControllerTest {
         assertEquals(900, report.workedSeconds());
     }
 
+    @Test
+    void capsBreakTimeAtEffectiveClockOut() {
+        var report = summarize(shift(start.plusSeconds(3600)), List.of(event(Action.CLOCK_IN, 0),
+            event(Action.BREAK, 3300), event(Action.RESUME, 4500)), start.plusSeconds(10800));
+        assertEquals(300, report.breakSeconds());
+        assertEquals(3300, report.workedSeconds());
+    }
+
     private Shift shift(Instant endedAt) {
         return new Shift(UUID.randomUUID(), UUID.randomUUID(), "Test employee", start, endedAt, LocalTime.of(9,0), LocalTime.of(18,0));
     }

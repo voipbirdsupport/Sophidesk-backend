@@ -3,8 +3,9 @@ package com.voipbird.omnicrm.controller;
 import com.voipbird.omnicrm.exception.ApiException;
 import com.voipbird.omnicrm.security.CurrentUser;
 import com.voipbird.omnicrm.service.AuditService;
+import com.voipbird.omnicrm.service.AttendanceClockOut;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -23,55 +24,97 @@ public class AttendanceController {
     private final JdbcTemplate db;
     private final AuditService audit;
     private final Clock clock;
+    private final AttendanceClockOut clockOut;
+    private static final String SELF = "hasRole('SUPER_ADMIN') or hasAuthority('ATTENDANCE:READ')";
+    private static final String REVIEW = "hasRole('SUPER_ADMIN') or hasAuthority('ATTENDANCE_REVIEW:READ')";
+    private static final String MANAGE = "hasRole('SUPER_ADMIN') or (hasAuthority('ATTENDANCE_REVIEW:READ') and hasAuthority('ATTENDANCE_REVIEW:UPDATE'))";
 
     public enum Action { CLOCK_IN, BREAK, RESUME, CLOCK_OUT }
-    public record Office(@NotNull LocalTime opensAt,@NotNull LocalTime closesAt) {}
+    public enum Status { PRESENT, ABSENT }
+    public record Office(@NotNull LocalTime opensAt,@NotNull LocalTime closesAt,
+                         Double latitude,Double longitude,@Min(10) @Max(10000) Integer radiusMeters) {}
+    public record StatusChange(@NotNull Status status,@NotBlank @Size(max=500) String reason) {}
     public record Position(@NotNull Action action,@NotNull Double latitude,@NotNull Double longitude,@NotNull Double accuracy) {}
     public record Event(Action action,Instant at,double latitude,double longitude,double accuracy) {}
-    public record Shift(UUID id,UUID employeeId,String employee,Instant startedAt,Instant endedAt,LocalTime officeOpens,LocalTime officeCloses) {}
+    public record Shift(UUID id,UUID employeeId,String employee,Instant startedAt,Instant endedAt,LocalTime officeOpens,LocalTime officeCloses,
+                        Status status,String statusReason,String officeLocation,Instant autoClosedAt) {
+        public Shift(UUID id,UUID employeeId,String employee,Instant startedAt,Instant endedAt,
+                     LocalTime officeOpens,LocalTime officeCloses) {
+            this(id,employeeId,employee,startedAt,endedAt,officeOpens,officeCloses,Status.PRESENT,null,"UNKNOWN",null);
+        }
+    }
     public record Report(Shift shift,long workedSeconds,long breakSeconds,List<Event> events) {}
-    public record Self(boolean linked,boolean eligible,Office office,Report current) {}
+    public record Self(boolean linked,boolean eligible,Office office,Report current,boolean clockedInToday,boolean approvedLeave) {}
     private record Employee(UUID id,String name,LocalDate joined,LocalDate exited) {}
     private static final RowMapper<Shift> SHIFT = (r,n) -> new Shift(r.getObject("id",UUID.class),
         r.getObject("employee_id",UUID.class),r.getString("name"),r.getObject("started_at",OffsetDateTime.class).toInstant(),
         r.getObject("ended_at",OffsetDateTime.class)==null?null:r.getObject("ended_at",OffsetDateTime.class).toInstant(),
-        r.getObject("office_opens",LocalTime.class),r.getObject("office_closes",LocalTime.class));
+        r.getObject("office_opens",LocalTime.class),r.getObject("office_closes",LocalTime.class),
+        Status.valueOf(r.getString("status")),r.getString("status_reason"),r.getString("office_location"),
+        r.getObject("auto_closed_at",OffsetDateTime.class)==null?null:r.getObject("auto_closed_at",OffsetDateTime.class).toInstant());
     private static Event event(java.sql.ResultSet r) throws java.sql.SQLException {
         return new Event(Action.valueOf(r.getString("action")), r.getObject("occurred_at",OffsetDateTime.class).toInstant(),
             r.getDouble("latitude"),r.getDouble("longitude"),r.getDouble("accuracy"));
     }
 
     @GetMapping("/office")
+    @PreAuthorize("hasRole('SUPER_ADMIN') or hasAnyAuthority('ATTENDANCE:READ','ATTENDANCE_REVIEW:READ')")
     public Office office() {
-        return db.queryForObject("SELECT opens_at,closes_at FROM attendance_office",
-            (r,n) -> new Office(r.getObject(1,LocalTime.class),r.getObject(2,LocalTime.class)));
+        return db.queryForObject("SELECT opens_at,closes_at,latitude,longitude,radius_m FROM attendance_office",
+            (r,n) -> new Office(r.getObject(1,LocalTime.class),r.getObject(2,LocalTime.class),
+                r.getObject(3,Double.class),r.getObject(4,Double.class),r.getInt(5)));
     }
 
     @PutMapping("/office")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize(MANAGE)
     @Transactional
     public void configure(@Valid @RequestBody Office input) {
         if (input.opensAt().equals(input.closesAt())) throw ApiException.bad("Office start and end must differ.");
-        db.update("UPDATE attendance_office SET opens_at=?,closes_at=?",input.opensAt(),input.closesAt());
+        if ((input.latitude()==null)!=(input.longitude()==null) || (input.latitude()!=null &&
+            (!Double.isFinite(input.latitude())||!Double.isFinite(input.longitude())||
+            Math.abs(input.latitude())>90||Math.abs(input.longitude())>180)))
+            throw ApiException.bad("Enter valid office latitude and longitude.");
+        var current=office();
+        db.update("UPDATE attendance_office SET opens_at=?,closes_at=?,latitude=?,longitude=?,radius_m=?",
+            input.opensAt(),input.closesAt(),input.radiusMeters()==null?current.latitude():input.latitude(),
+            input.radiusMeters()==null?current.longitude():input.longitude(),
+            input.radiusMeters()==null?current.radiusMeters():input.radiusMeters());
         audit.record("UPDATE","ATTENDANCE_OFFICE",null);
     }
 
     @GetMapping("/me")
+    @PreAuthorize(SELF)
     @Transactional(readOnly = true)
     public Self me() {
         var employee = employee(false);
-        if (employee == null) return new Self(false,false,office(),null);
+        if (employee == null) return new Self(false,false,office(),null,false,false);
+        var date = LocalDate.now(clock.withZone(OFFICE_ZONE));
         var shift = open(employee.id());
-        return new Self(true,eligible(employee),office(),shift==null?null:summarize(shift,events(shift.id()),clock.instant()));
+        if (shift!=null&&shift.startedAt().atZone(OFFICE_ZONE).toLocalDate().isBefore(date)) shift=null;
+        boolean clockedIn=Boolean.TRUE.equals(db.queryForObject("""
+            SELECT EXISTS(SELECT 1 FROM attendance_shifts WHERE employee_id=? AND started_at>=? AND started_at<?)
+            """,Boolean.class,employee.id(),date.atStartOfDay(OFFICE_ZONE).toOffsetDateTime(),
+            date.plusDays(1).atStartOfDay(OFFICE_ZONE).toOffsetDateTime()));
+        return new Self(true,eligible(employee),office(),shift==null?null:summarize(shift,events(shift.id()),clock.instant()),
+            clockedIn,approvedLeave(employee.id(),date));
+    }
+
+    private boolean approvedLeave(UUID employee,LocalDate date) {
+        return Boolean.TRUE.equals(db.queryForObject("""
+            SELECT EXISTS(SELECT 1 FROM employee_leave_requests WHERE employee_id=? AND status='APPROVED'
+                AND starts_on<=? AND ends_on>=?)
+            """,Boolean.class,employee,date,date));
     }
 
     @PostMapping("/actions")
+    @PreAuthorize("hasRole('SUPER_ADMIN') or (hasAuthority('ATTENDANCE:READ') and hasAuthority('ATTENDANCE:CREATE'))")
     @Transactional
     public Report action(@Valid @RequestBody Position input) {
         validatePosition(input);
         var employee = employee(true);
         if (employee == null) throw ApiException.forbidden();
         var now = clock.instant();
+        clockOut.closeOverdue(employee.id());
         var shift = open(employee.id());
         var history = shift==null?List.<Event>of():events(shift.id());
         Action last = history.isEmpty()?null:history.getLast().action();
@@ -79,19 +122,24 @@ public class AttendanceController {
         if (input.action()==Action.CLOCK_IN) {
             if (!eligible(employee)) throw ApiException.bad("Your employment record is outside its active dates.");
             if (shift!=null) throw ApiException.conflict("You are already clocked in.");
+            var localNow=now.atZone(OFFICE_ZONE);
+            if (approvedLeave(employee.id(),localNow.toLocalDate())) throw ApiException.conflict("Clock-in is unavailable during approved leave.");
             var office = office();
+            var status=late(localNow,office.opensAt())?Status.ABSENT:Status.PRESENT;
+            var reason=status==Status.ABSENT?"Clocked in after the 30-minute grace period.":null;
+            var location=officeLocation(office,input.latitude(),input.longitude());
             var shiftId = db.queryForObject("""
-                INSERT INTO attendance_shifts(employee_id,started_at,office_opens,office_closes)
-                VALUES (?,?,?,?) RETURNING id
-                """, UUID.class,employee.id(),at,office.opensAt(),office.closesAt());
-            shift = new Shift(shiftId,employee.id(),employee.name(),now,null,office.opensAt(),office.closesAt());
+                INSERT INTO attendance_shifts(employee_id,started_at,office_opens,office_closes,status,status_reason,office_location)
+                VALUES (?,?,?,?,?,?,?) RETURNING id
+                """, UUID.class,employee.id(),at,office.opensAt(),office.closesAt(),status.name(),reason,location);
+            shift = new Shift(shiftId,employee.id(),employee.name(),now,null,office.opensAt(),office.closesAt(),status,reason,location,null);
         } else {
             if (shift==null) throw ApiException.conflict("Clock in before taking an attendance action.");
             if (input.action()==Action.BREAK && last==Action.BREAK) throw ApiException.conflict("A break is already running.");
             if (input.action()==Action.RESUME && last!=Action.BREAK) throw ApiException.conflict("There is no break to resume.");
             if (input.action()==Action.CLOCK_OUT) {
                 db.update("UPDATE attendance_shifts SET ended_at=? WHERE id=?",at,shift.id());
-                shift = new Shift(shift.id(),shift.employeeId(),shift.employee(),shift.startedAt(),now,shift.officeOpens(),shift.officeCloses());
+                shift = new Shift(shift.id(),shift.employeeId(),shift.employee(),shift.startedAt(),now,shift.officeOpens(),shift.officeCloses(),shift.status(),shift.statusReason(),shift.officeLocation(),shift.autoClosedAt());
             }
         }
         db.update("""
@@ -103,7 +151,7 @@ public class AttendanceController {
     }
 
     @GetMapping("/report")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize(REVIEW)
     @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public List<Report> report(@RequestParam LocalDate from,@RequestParam LocalDate to) {
         if (from.isBefore(LocalDate.of(1900,1,1)) || to.isAfter(LocalDate.of(9998,12,31))
@@ -124,9 +172,32 @@ public class AttendanceController {
         return shifts.stream().map(s -> summarize(s,byShift.getOrDefault(s.id(),List.of()),now)).toList();
     }
 
+    @PutMapping("/shifts/{id}/status")
+    @PreAuthorize(MANAGE)
+    @Transactional
+    public void changeStatus(@PathVariable UUID id,@Valid @RequestBody StatusChange input) {
+        if (db.update("UPDATE attendance_shifts SET status=?,status_reason=? WHERE id=?",
+            input.status().name(),input.reason().strip(),id)!=1) throw ApiException.notFound("Attendance shift");
+        audit.record("UPDATE_STATUS","ATTENDANCE_SHIFT",id);
+    }
+
+    static boolean late(ZonedDateTime now,LocalTime opensAt) {
+        return now.isAfter(now.toLocalDate().atTime(opensAt).atZone(OFFICE_ZONE).plusMinutes(30));
+    }
+
+    static String officeLocation(Office office,double latitude,double longitude) {
+        if (office.latitude()==null) return "UNKNOWN";
+        double dLat=Math.toRadians(latitude-office.latitude());
+        double dLon=Math.toRadians(longitude-office.longitude());
+        double a=Math.pow(Math.sin(dLat/2),2)+Math.cos(Math.toRadians(office.latitude()))
+            *Math.cos(Math.toRadians(latitude))*Math.pow(Math.sin(dLon/2),2);
+        double meters=6371000*2*Math.asin(Math.sqrt(Math.min(1,a)));
+        return meters<=office.radiusMeters()?"IN_OFFICE":"OUT_OF_OFFICE";
+    }
+
     private Employee employee(boolean lock) {
         return db.query("""
-            SELECT id,name,joined_on,exited_on FROM employees WHERE user_id=?
+            SELECT id,name,joined_on,exited_on FROM employees WHERE user_id=? AND archived_at IS NULL
             """+(lock?" FOR UPDATE":""),(r,n) -> new Employee(r.getObject(1,UUID.class),r.getString(2),
             r.getObject(3,LocalDate.class),r.getObject(4,LocalDate.class)),CurrentUser.require().id()).stream().findFirst().orElse(null);
     }
@@ -152,6 +223,7 @@ public class AttendanceController {
         Instant breakStart = null;
         long seconds = 0;
         for (var event : events) {
+            if (event.at().isAfter(end)) continue;
             if (event.action()==Action.BREAK) breakStart = event.at();
             if (event.action()==Action.RESUME && breakStart!=null) {
                 seconds += elapsed(breakStart,event.at());

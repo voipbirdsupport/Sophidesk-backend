@@ -25,9 +25,13 @@ import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/employees")
-@PreAuthorize("hasRole('SUPER_ADMIN')")
+@PreAuthorize(EmployeeController.READ)
 @RequiredArgsConstructor
 public class EmployeeController {
+    static final String READ = "hasRole('SUPER_ADMIN') or hasAuthority('EMPLOYEES:READ')";
+    private static final String CREATE = "hasRole('SUPER_ADMIN') or (hasAuthority('EMPLOYEES:READ') and hasAuthority('EMPLOYEES:CREATE'))";
+    private static final String UPDATE = "hasRole('SUPER_ADMIN') or (hasAuthority('EMPLOYEES:READ') and hasAuthority('EMPLOYEES:UPDATE'))";
+    private static final String DELETE = "hasRole('SUPER_ADMIN') or (hasAuthority('EMPLOYEES:READ') and hasAuthority('EMPLOYEES:DELETE'))";
     private static final int MAX_PHOTO = 2 * 1024 * 1024;
     private static final String SINGLE_DEPARTMENT = """
         (SELECT CASE WHEN count(*)=1 THEN min(d.name) END
@@ -85,6 +89,7 @@ public class EmployeeController {
     }
 
     @PostMapping
+    @PreAuthorize(CREATE)
     @Transactional
     public UUID create(@Valid @RequestBody Details input) {
         validate(input, null);
@@ -99,6 +104,7 @@ public class EmployeeController {
     }
 
     @PutMapping("/{id}")
+    @PreAuthorize(UPDATE)
     @Transactional
     public void update(@PathVariable UUID id, @RequestParam @Min(0) long version, @Valid @RequestBody Details input) {
         var current = db.query("SELECT * FROM employees WHERE id=? AND archived_at IS NULL FOR UPDATE", EMPLOYEE,id)
@@ -168,6 +174,7 @@ public class EmployeeController {
     }
 
     @DeleteMapping("/{id}")
+    @PreAuthorize(DELETE)
     @Transactional
     public void archive(@PathVariable UUID id, @RequestParam @Min(0) long version) {
         var employee = db.query("SELECT * FROM employees WHERE id=? AND archived_at IS NULL FOR UPDATE",EMPLOYEE,id)
@@ -192,6 +199,7 @@ public class EmployeeController {
     }
 
     @PostMapping("/{id}/salary-increments")
+    @PreAuthorize(UPDATE)
     @Transactional
     public UUID addSalaryIncrement(@PathVariable UUID id, @RequestParam @Min(0) long version,
                                    @Valid @RequestBody IncrementInput input) {
@@ -226,6 +234,7 @@ public class EmployeeController {
     }
 
     @PostMapping(path = "/{id}/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize(UPDATE)
     @Transactional
     public UUID upload(@PathVariable UUID id, @RequestParam MultipartFile file) throws IOException {
         if (db.queryForList("SELECT id FROM employees WHERE id=? AND archived_at IS NULL FOR UPDATE", UUID.class, id).isEmpty())
