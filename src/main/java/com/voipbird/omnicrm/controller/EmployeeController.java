@@ -28,6 +28,12 @@ import java.util.UUID;
 @PreAuthorize("hasRole('SUPER_ADMIN')")
 @RequiredArgsConstructor
 public class EmployeeController {
+    private static final int MAX_PHOTO = 2 * 1024 * 1024;
+    private static final String SINGLE_DEPARTMENT = """
+        (SELECT CASE WHEN count(*)=1 THEN min(d.name) END
+           FROM user_departments ud JOIN departments d ON d.id=ud.department_id
+           WHERE ud.user_id=u.id AND d.active)
+        """;
     private static final int MAX_DOCUMENT = 5 * 1024 * 1024;
     private final JdbcTemplate db;
     private final AuditService audit;
@@ -39,12 +45,13 @@ public class EmployeeController {
                           @Size(max = 120) String jobTitle, @NotNull LocalDate joinedOn,
                           LocalDate exitedOn, UUID userId, @Size(max = 4000) String notes,
                           @PositiveOrZero @Digits(integer = 14, fraction = 2) BigDecimal salary,
-                          @NotBlank @Pattern(regexp = "[A-Z]{3}") String currency, @Valid BankDetails bankDetails) {}
+                          @NotBlank @Pattern(regexp = "[A-Z]{3}") String currency, @Valid BankDetails bankDetails,
+                          @Size(max=MAX_PHOTO) byte[] photo) {}
     public record BankDetails(@NotBlank @Size(max=180) String bank, @NotBlank @Size(max=150) String accountHolder,
                               @NotBlank @Size(max=45) String iban) {}
     public record Employee(UUID id, Details details, long version) {}
     public record Document(UUID id, String filename, String mediaType, int size) {}
-    public record User(UUID id, String name, String email, String department) {}
+    public record User(UUID id, String name, String email, String department, String phone) {}
     public record IncrementInput(@NotNull @Positive @Digits(integer = 14, fraction = 2) BigDecimal amount,
                                  @NotNull LocalDate effectiveOn) {}
     public record SalaryIncrement(UUID id, BigDecimal amount, LocalDate effectiveOn,
@@ -55,23 +62,26 @@ public class EmployeeController {
         r.getString("phone"), r.getString("department"), r.getString("job_title"),
         r.getObject("joined_on", LocalDate.class), r.getObject("exited_on", LocalDate.class),
         r.getObject("user_id", UUID.class), r.getString("notes"), r.getBigDecimal("salary"),
-        r.getString("currency"),null), r.getLong("version"));
+        r.getString("currency"),null,null), r.getLong("version"));
 
     @GetMapping
     public List<Employee> list() {
-        return db.query("SELECT * FROM employees WHERE archived_at IS NULL ORDER BY lower(name),id", EMPLOYEE);
+        return db.query("""
+            SELECT e.id,e.name,e.email,e.job_title,e.joined_on,e.exited_on,e.user_id,e.notes,e.salary,e.currency,e.version,
+                coalesce(nullif(btrim(e.phone),''),u.phone) AS phone,
+                coalesce(nullif(btrim(e.department),''),%s) AS department
+            FROM employees e LEFT JOIN app_users u ON u.id=e.user_id AND u.active AND u.deleted_at IS NULL
+            WHERE e.archived_at IS NULL ORDER BY lower(e.name),e.id
+            """.formatted(SINGLE_DEPARTMENT), EMPLOYEE);
     }
 
     @GetMapping("/users")
     public List<User> users() {
         return db.query("""
-            SELECT u.id,u.display_name,u.email,
-                (SELECT CASE WHEN count(*)=1 THEN min(d.name) END
-                   FROM user_departments ud JOIN departments d ON d.id=ud.department_id
-                   WHERE ud.user_id=u.id AND d.active) AS department
+            SELECT u.id,u.display_name,u.email,u.phone,%s AS department
             FROM app_users u WHERE u.active AND u.deleted_at IS NULL ORDER BY lower(u.display_name),u.id
-            """, (r,n) -> new User(r.getObject("id",UUID.class),r.getString("display_name"),
-                r.getString("email"),r.getString("department")));
+            """.formatted(SINGLE_DEPARTMENT), (r,n) -> new User(r.getObject("id",UUID.class),r.getString("display_name"),
+                r.getString("email"),r.getString("department"),r.getString("phone")));
     }
 
     @PostMapping
@@ -83,6 +93,7 @@ public class EmployeeController {
             VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id
             """, UUID.class, fields(input));
         saveBankDetails(id,input.bankDetails());
+        savePhoto(id,input.photo());
         audit.record("CREATE", "EMPLOYEE", id);
         return id;
     }
@@ -106,7 +117,33 @@ public class EmployeeController {
               user_id=?,notes=?,salary=?,currency=?,version=version+1 WHERE id=? AND version=?
             """, args) != 1) throw ApiException.conflict("Employee record changed. Refresh before saving.");
         saveBankDetails(id,input.bankDetails());
+        savePhoto(id,input.photo());
         audit.record("UPDATE", "EMPLOYEE", id);
+    }
+
+    @GetMapping("/{id}/photo")
+    public ResponseEntity<byte[]> photo(@PathVariable UUID id) {
+        return db.query("""
+            SELECT p.media_type,p.content FROM employee_photos p JOIN employees e ON e.id=p.employee_id
+            WHERE e.id=? AND e.archived_at IS NULL
+            """, (r,n)->ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .contentType(MediaType.parseMediaType(r.getString("media_type")))
+            .header("X-Content-Type-Options","nosniff").body(r.getBytes("content")),id)
+            .stream().findFirst().orElseGet(()->ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build());
+    }
+
+    private void savePhoto(UUID id,byte[] bytes) {
+        if (bytes==null) return;
+        if (bytes.length==0 || bytes.length>MAX_PHOTO) throw ApiException.bad("Choose a photo up to 2 MB.");
+        String type;
+        if (starts(bytes,0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a)) type="image/png";
+        else if (starts(bytes,0xff,0xd8,0xff)) type="image/jpeg";
+        else throw ApiException.bad("Upload a PNG or JPEG photo.");
+        db.update("""
+            INSERT INTO employee_photos(employee_id,media_type,content) VALUES (?,?,?)
+            ON CONFLICT(employee_id) DO UPDATE SET media_type=excluded.media_type,content=excluded.content
+            """,id,type,bytes);
+        audit.record("SAVE_PHOTO","EMPLOYEE",id);
     }
 
     @GetMapping("/{id}/bank-details")
