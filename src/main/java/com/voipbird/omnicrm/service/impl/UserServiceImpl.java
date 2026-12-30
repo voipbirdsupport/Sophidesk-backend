@@ -21,7 +21,7 @@ public class UserServiceImpl implements UserService {
     private final UserRepository users;private final RoleRepository roles;private final DepartmentRepository departments;
     private final PasswordEncoder encoder;private final AuditService audit;private final Clock clock;private final TicketAssignmentRepository assignments;
     @Transactional @PreAuthorize("hasRole('SUPER_ADMIN')") public UserView create(UserCreate r){
-        PasswordPolicy.validate(r.password());var u=new AppUser();u.setUsername(r.username().trim().toLowerCase(Locale.ROOT));u.setEmail(r.email().trim().toLowerCase(Locale.ROOT));u.setDisplayName(r.displayName().trim());u.setExtension(r.extension());u.setPasswordHash(encoder.encode(r.password()));
+        PasswordPolicy.validate(r.password());var u=new AppUser();u.setUsername(r.username().trim().toLowerCase(Locale.ROOT));u.setEmail(r.email().trim().toLowerCase(Locale.ROOT));u.setDisplayName(r.displayName().trim());u.setExtension(r.extension());u.setPhone(cleanPhone(r.phone()));u.setPasswordHash(encoder.encode(r.password()));
         assign(u,r.roleIds(),r.departmentIds());users.saveAndFlush(u);audit.record("CREATE","USER",u.getId());return view(u);
     }
     @Transactional(readOnly=true) @PreAuthorize("hasRole('SUPER_ADMIN') or hasAuthority('USERS:READ')") public UserView get(UUID id){return view(users.findByIdAndDeletedAtIsNull(id).orElseThrow(()->ApiException.notFound("User")));}
@@ -31,7 +31,7 @@ public class UserServiceImpl implements UserService {
         if(!r.active()&&u.isActive())ensureNoActiveAssignments(id,null);
         for(var d:u.getDepartments())if(!r.departmentIds().contains(d.getId()))ensureNoActiveAssignments(id,d.getId());
         if(u.isActive()!=r.active())u.setTokenVersion(u.getTokenVersion()+1);
-        u.setEmail(r.email().trim().toLowerCase(Locale.ROOT));u.setDisplayName(r.displayName().trim());u.setExtension(r.extension());u.setActive(r.active());assign(u,r.roleIds(),r.departmentIds());u.touch();users.flush();audit.record("UPDATE","USER",id);return view(u);
+        u.setEmail(r.email().trim().toLowerCase(Locale.ROOT));u.setDisplayName(r.displayName().trim());u.setExtension(r.extension());if(r.phone()!=null)u.setPhone(cleanPhone(r.phone()));u.setActive(r.active());assign(u,r.roleIds(),r.departmentIds());u.touch();users.flush();audit.record("UPDATE","USER",id);return view(u);
     }
     @Transactional @PreAuthorize("hasRole('SUPER_ADMIN')")
     public UserView updateAdminRoles(UUID id,UserRoleUpdate request) {
@@ -86,5 +86,8 @@ public class UserServiceImpl implements UserService {
             throw ApiException.bad("Unknown or disabled role");
         return selected;
     }
-    private UserView view(AppUser u){return new UserView(u.getId(),u.getUsername(),u.getEmail(),u.getDisplayName(),u.getExtension(),u.isActive(),u.isSystemAdmin(),u.getRoles().stream().map(AppRole::getId).collect(Collectors.toSet()),u.getDepartments().stream().map(Department::getId).collect(Collectors.toSet()),u.getCreatedAt(),u.getVersion());}
+    private static String cleanPhone(String phone) {
+        return phone==null||phone.isBlank()?null:phone.strip();
+    }
+    private UserView view(AppUser u){return new UserView(u.getId(),u.getUsername(),u.getEmail(),u.getDisplayName(),u.getExtension(),u.getPhone(),u.isActive(),u.isSystemAdmin(),u.getRoles().stream().map(AppRole::getId).collect(Collectors.toSet()),u.getDepartments().stream().map(Department::getId).collect(Collectors.toSet()),u.getCreatedAt(),u.getVersion());}
 }
