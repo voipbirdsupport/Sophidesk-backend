@@ -28,13 +28,13 @@ public class TicketServiceImpl implements TicketService {
     @Transactional(readOnly=true) @PreAuthorize("hasRole('SUPER_ADMIN') or hasAuthority('TICKETS:READ')") public View get(UUID id){return view(require(id));}
     @Transactional(readOnly=true) @PreAuthorize("hasRole('SUPER_ADMIN') or hasAuthority('TICKETS:READ')")
     public PageResponse<View> list(Priority priority,TicketStatus status,String statusGroup,UUID departmentId,UUID assignedUserId,boolean unassigned,boolean priorityFirst,int page,int size){
-        var actor=CurrentUser.require();boolean admin=CurrentUser.isSuperAdmin(actor);
-        if(departmentId!=null)access.department(departmentId);
+        var actor=CurrentUser.require();boolean admin=CurrentUser.canOverseeTickets(actor);
+        if(departmentId!=null&&!admin)access.department(departmentId);
         if(statusGroup!=null&&!Set.of("ACTIVE","FINISHED").contains(statusGroup))throw ApiException.bad("Invalid ticket status group");
         if(unassigned&&assignedUserId!=null)throw ApiException.bad("Choose either an assignee or unassigned");
         Specification<Ticket> spec=(root,query,cb)->{
             var conditions=new ArrayList<Predicate>();conditions.add(com.voipbird.omnicrm.util.OperationalDates.predicate(root,"createdAt",cb));
-            if(!admin){conditions.add(actor.departmentIds().isEmpty()?cb.disjunction():root.get("department").get("id").in(actor.departmentIds()));conditions.add(cb.isTrue(root.get("department").get("active")));conditions.add(TicketVisibility.predicate(root,query,cb,actor.id()));}
+            if(!admin){conditions.add(cb.isTrue(root.get("department").get("active")));conditions.add(TicketVisibility.predicate(root,query,cb,actor.id()));}
             if(departmentId!=null)conditions.add(cb.equal(root.get("department").get("id"),departmentId));
             if(priority!=null)conditions.add(cb.equal(root.get("priority"),priority));
             if(status!=null)conditions.add(cb.equal(root.get("status"),status));
@@ -69,20 +69,20 @@ public class TicketServiceImpl implements TicketService {
     public PageResponse<DepartmentOption> departmentOptions(int page,int size){
         var actor=CurrentUser.require();
         var request=PageRequest.of(page,size,Sort.by("name","id"));
-        Page<Department> visible=CurrentUser.isSuperAdmin(actor)?departments.findAll(request)
+        Page<Department> visible=CurrentUser.canOverseeTickets(actor)?departments.findAll(request)
             :actor.departmentIds().isEmpty()?Page.empty(request)
             :departments.findByIdInAndActiveTrue(actor.departmentIds(),request);
         return PageResponse.from(visible.map(d->new DepartmentOption(d.getId(),d.getName(),d.isActive())));
     }
-    @Transactional(readOnly=true) @PreAuthorize("hasRole('SUPER_ADMIN')")
-    public PageResponse<AssignmentOption> assignmentOptions(UUID departmentId,int page,int size){
-        access.department(departmentId);
+    @Transactional(readOnly=true) @PreAuthorize("hasRole('SUPER_ADMIN') or (hasRole('ADMIN') and hasAuthority('TICKETS:UPDATE'))")
+    public PageResponse<AssignmentOption> assignmentOptions(UUID departmentId,boolean allUsers,int page,int size){
+        if(!CurrentUser.canOverseeTickets(CurrentUser.require()))access.department(departmentId);
         if(!departments.findById(departmentId).filter(Department::isActive).isPresent())throw ApiException.notFound("Active department");
-        return assignments.options(departmentId,page,size);
+        return assignments.options(departmentId,allUsers,page,size);
     }
-    @Transactional @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @Transactional @PreAuthorize("hasRole('SUPER_ADMIN') or (hasRole('ADMIN') and hasAuthority('TICKETS:UPDATE'))")
     public View assign(UUID id,AssignmentUpdate r){
-        UUID source=assignments.departmentOf(id);access.department(source);
+        UUID source=assignments.departmentOf(id);
         boolean transfer=!source.equals(r.departmentId());
         if(transfer&&!CurrentUser.isSuperAdmin(CurrentUser.require()))throw ApiException.forbidden();
         assignments.lockDepartments(source,r.departmentId());
@@ -94,7 +94,7 @@ public class TicketServiceImpl implements TicketService {
             if(assignments.hasPendingReplies(id))throw ApiException.conflict("Wait until queued or sending replies finish before transfer");
             if(assignments.hasActiveDuplicate(id,destination.getId()))throw ApiException.conflict("Destination already has an active ticket for this identity");
         }
-        var assignee=access.assignee(r.assignedUserId(),destination.getId());
+        var assignee=access.ticketAssignee(r.assignedUserId());
         if(transfer&&t.getCustomerProfileId()!=null){
             var moved=customers.transfer(t.getCustomerProfileId(),destination.getId());
             if(moved!=null&&assignments.hasActiveCustomer(id,destination.getId(),moved.id()))throw ApiException.conflict("Destination already has an active ticket for this customer");

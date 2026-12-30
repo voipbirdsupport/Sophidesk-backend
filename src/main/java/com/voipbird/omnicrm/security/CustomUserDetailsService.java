@@ -17,6 +17,8 @@ public class CustomUserDetailsService implements UserDetailsService {
     private CustomUserDetails map(AppUser user){
         Set<GrantedAuthority> auth=new HashSet<>();
         if(user.isSystemAdmin())auth.add(new SimpleGrantedAuthority("ROLE_SUPER_ADMIN"));
+        if(user.getRoles().stream().anyMatch(role->role.isActive()&&"ADMIN".equals(role.getCode())))
+            auth.add(new SimpleGrantedAuthority("ROLE_ADMIN"));
         for(AppRole role:user.getRoles())if(role.isActive())for(RoleGrant g:role.getGrants())if(g.getModule().isActive()){
             String p=g.getModule().getCode()+":";
             if(g.isCanRead())auth.add(new SimpleGrantedAuthority(p+"READ"));

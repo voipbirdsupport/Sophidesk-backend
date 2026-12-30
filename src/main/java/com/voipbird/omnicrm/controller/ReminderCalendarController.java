@@ -31,6 +31,6 @@ public class ReminderCalendarController {
         }
         if (selected.getYear() < 1900 || selected.getYear() > 9998) throw ApiException.bad("Invalid calendar year.");
         var user = CurrentUser.require();
-        return reminders.calendar(user.id(), CurrentUser.isSuperAdmin(user), user.departmentIds(), selected);
+        return reminders.calendar(user.id(), CurrentUser.canOverseeTickets(user), user.departmentIds(), selected);
     }
 }

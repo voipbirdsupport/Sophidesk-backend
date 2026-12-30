@@ -44,7 +44,7 @@ public class AttendanceController {
         }
     }
     public record Report(Shift shift,long workedSeconds,long breakSeconds,List<Event> events) {}
-    public record Self(boolean linked,boolean eligible,Office office,Report current,boolean clockedInToday,boolean approvedLeave) {}
+    public record Self(boolean linked,boolean eligible,Office office,Report current,boolean clockedInToday,boolean approvedLeave,boolean canClockIn) {}
     private record Employee(UUID id,String name,LocalDate joined,LocalDate exited) {}
     private static final RowMapper<Shift> SHIFT = (r,n) -> new Shift(r.getObject("id",UUID.class),
         r.getObject("employee_id",UUID.class),r.getString("name"),r.getObject("started_at",OffsetDateTime.class).toInstant(),
@@ -87,16 +87,29 @@ public class AttendanceController {
     @Transactional(readOnly = true)
     public Self me() {
         var employee = employee(false);
-        if (employee == null) return new Self(false,false,office(),null,false,false);
+        if (employee == null) return new Self(false,false,office(),null,false,false,false);
         var date = LocalDate.now(clock.withZone(OFFICE_ZONE));
         var shift = open(employee.id());
         if (shift!=null&&shift.startedAt().atZone(OFFICE_ZONE).toLocalDate().isBefore(date)) shift=null;
-        boolean clockedIn=Boolean.TRUE.equals(db.queryForObject("""
+        boolean clockedIn=clockedInOn(employee.id(),date);
+        boolean leave=approvedLeave(employee.id(),date);
+        boolean eligible=eligible(employee);
+        return new Self(true,eligible,office(),shift==null?null:summarize(shift,events(shift.id()),clock.instant()),
+            clockedIn,leave,eligible && !leave && shift==null && (!clockedIn || hasReentry(employee.id(),date)));
+    }
+
+    private boolean clockedInOn(UUID employee,LocalDate date) {
+        return Boolean.TRUE.equals(db.queryForObject("""
             SELECT EXISTS(SELECT 1 FROM attendance_shifts WHERE employee_id=? AND started_at>=? AND started_at<?)
-            """,Boolean.class,employee.id(),date.atStartOfDay(OFFICE_ZONE).toOffsetDateTime(),
+            """,Boolean.class,employee,date.atStartOfDay(OFFICE_ZONE).toOffsetDateTime(),
             date.plusDays(1).atStartOfDay(OFFICE_ZONE).toOffsetDateTime()));
-        return new Self(true,eligible(employee),office(),shift==null?null:summarize(shift,events(shift.id()),clock.instant()),
-            clockedIn,approvedLeave(employee.id(),date));
+    }
+
+    private boolean hasReentry(UUID employee,LocalDate date) {
+        return Boolean.TRUE.equals(db.queryForObject("""
+            SELECT EXISTS(SELECT 1 FROM attendance_reentry
+                WHERE employee_id=? AND attendance_date=? AND consumed_at IS NULL)
+            """,Boolean.class,employee,date));
     }
 
     private boolean approvedLeave(UUID employee,LocalDate date) {
@@ -124,6 +137,11 @@ public class AttendanceController {
             if (shift!=null) throw ApiException.conflict("You are already clocked in.");
             var localNow=now.atZone(OFFICE_ZONE);
             if (approvedLeave(employee.id(),localNow.toLocalDate())) throw ApiException.conflict("Clock-in is unavailable during approved leave.");
+            if (clockedInOn(employee.id(),localNow.toLocalDate()) && db.update("""
+                UPDATE attendance_reentry SET consumed_at=?
+                WHERE employee_id=? AND attendance_date=? AND consumed_at IS NULL
+                """,at,employee.id(),localNow.toLocalDate())!=1)
+                throw ApiException.conflict("You already clocked out today. Ask an attendance reviewer to allow another clock-in.");
             var office = office();
             var status=late(localNow,office.opensAt())?Status.ABSENT:Status.PRESENT;
             var reason=status==Status.ABSENT?"Clocked in after the 30-minute grace period.":null;
@@ -179,6 +197,31 @@ public class AttendanceController {
         if (db.update("UPDATE attendance_shifts SET status=?,status_reason=? WHERE id=?",
             input.status().name(),input.reason().strip(),id)!=1) throw ApiException.notFound("Attendance shift");
         audit.record("UPDATE_STATUS","ATTENDANCE_SHIFT",id);
+    }
+
+    public record ReentryRequest(@NotBlank @Size(max=500) String reason) {}
+
+    @PostMapping("/shifts/{id}/allow-clock-in")
+    @PreAuthorize(MANAGE)
+    @Transactional
+    public void allowClockIn(@PathVariable UUID id,@Valid @RequestBody ReentryRequest input) {
+        var date=LocalDate.now(clock.withZone(OFFICE_ZONE));
+        var employee=db.query("""
+            SELECT e.id FROM employees e JOIN attendance_shifts s ON s.employee_id=e.id
+            WHERE s.id=? AND s.ended_at IS NOT NULL AND e.archived_at IS NULL
+                AND (s.started_at AT TIME ZONE 'Asia/Dubai')::date=?
+            FOR UPDATE OF e
+            """,(r,n)->r.getObject(1,UUID.class),id,date).stream().findFirst()
+            .orElseThrow(()->ApiException.conflict("Select a shift that closed today."));
+        if (open(employee)!=null) throw ApiException.conflict("The employee is already clocked in.");
+        if (approvedLeave(employee,date)) throw ApiException.conflict("Clock-in is unavailable during approved leave.");
+        db.update("""
+            INSERT INTO attendance_reentry(employee_id,attendance_date,granted_by,reason)
+            VALUES (?,?,?,?)
+            ON CONFLICT(employee_id,attendance_date) DO UPDATE
+            SET granted_by=excluded.granted_by, reason=excluded.reason, granted_at=now(), consumed_at=NULL
+            """,employee,date,CurrentUser.require().id(),input.reason().strip());
+        audit.record("ALLOW_CLOCK_IN","ATTENDANCE_SHIFT",id);
     }
 
     static boolean late(ZonedDateTime now,LocalTime opensAt) {

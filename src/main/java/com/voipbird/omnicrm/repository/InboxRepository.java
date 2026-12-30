@@ -40,10 +40,9 @@ public class InboxRepository {
     }
     public PageResponse<Conversation> list(boolean all,UUID actor,Set<UUID> departments,Channel channel,TicketStatus status,String search,int page,int size){return list(all,actor,departments,channel,status,search,page,size,false);}
     public PageResponse<Conversation> list(boolean all,UUID actor,Set<UUID> departments,Channel channel,TicketStatus status,String search,int page,int size,boolean exactPhone){
-        if(!all&&departments.isEmpty())return new PageResponse<>(List.of(),page,size,0,0);
         var p=new MapSqlParameterSource().addValue("limit",size).addValue("offset",(long)page*size);
         StringBuilder where=new StringBuilder(" WHERE d.active AND t.deleted_at IS NULL ");
-        if(!all){where.append(" AND t.department_id IN (:departments) AND "+com.voipbird.omnicrm.security.TicketVisibility.SQL);p.addValue("departments",departments).addValue("actor",actor);}
+        if(!all){where.append(" AND "+com.voipbird.omnicrm.security.TicketVisibility.SQL);p.addValue("actor",actor);}
         if(channel!=null){where.append(" AND EXISTS (SELECT 1 FROM communication_events ce WHERE ce.deleted_at IS NULL AND ce.ticket_id=t.id AND ce.channel=:channel)");p.addValue("channel",channel.name());}
         if(status!=null){where.append(" AND t.status=:status");p.addValue("status",status.name());}
         if(exactPhone){where.append(" AND ((t.customer_profile_id IS NULL AND t.phone=:q) OR EXISTS (SELECT 1 FROM customer_identifiers a WHERE a.customer_id=t.customer_profile_id AND a.kind='PHONE' AND a.value=:q))");p.addValue("q",search);}

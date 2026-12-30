@@ -12,15 +12,18 @@ import java.util.*;
 public class TicketAssignmentRepository {
     private final JdbcTemplate jdbc;
     private static final String ELIGIBLE="""
-        FROM app_users u JOIN user_departments ud ON ud.user_id=u.id
-        JOIN departments d ON d.id=ud.department_id
-        WHERE d.id=? AND d.active AND u.active AND u.deleted_at IS NULL
+        FROM app_users u
+        WHERE u.active AND u.deleted_at IS NULL AND NOT u.system_admin
         """;
-    public PageResponse<AssignmentOption> options(UUID departmentId,int page,int size) {
-        long total=Objects.requireNonNull(jdbc.queryForObject("SELECT count(*) "+ELIGIBLE,Long.class,departmentId));
-        var rows=jdbc.query("SELECT u.id,u.display_name,u.extension "+ELIGIBLE+
+    public PageResponse<AssignmentOption> options(UUID departmentId,boolean allUsers,int page,int size) {
+        var scope=ELIGIBLE+(allUsers?"":" AND EXISTS (SELECT 1 FROM user_departments ud WHERE ud.user_id=u.id AND ud.department_id=?)");
+        var countArgs=allUsers?new Object[]{}:new Object[]{departmentId};
+        long offset=(long)page*size;
+        var rowArgs=allUsers?new Object[]{size,offset}:new Object[]{departmentId,size,offset};
+        long total=Objects.requireNonNull(jdbc.queryForObject("SELECT count(*) "+scope,Long.class,countArgs));
+        var rows=jdbc.query("SELECT u.id,u.display_name,u.extension "+scope+
             " ORDER BY lower(u.display_name),u.id LIMIT ? OFFSET ?",(rs,n)->new AssignmentOption(rs.getObject("id",UUID.class),
-            rs.getString("display_name"),rs.getString("extension")),departmentId,size,(long)page*size);
+            rs.getString("display_name"),rs.getString("extension")),rowArgs);
         return new PageResponse<>(rows,page,size,total,(int)Math.min(Integer.MAX_VALUE,(total+size-1)/size));
     }
     public UUID departmentOf(UUID ticketId) {

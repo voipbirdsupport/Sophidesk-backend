@@ -60,7 +60,7 @@ public class TodoController {
         String where = " FROM workspace_todos t WHERE " + VISIBLE + " AND (t.completed_at IS NOT NULL)=?";
         long total = db.queryForObject("SELECT count(*)" + where, Long.class, admin, actor, actor, completed);
         var items = db.query("""
-            SELECT jsonb_build_object('id',t.id,'creatorId',t.creator_id,'title',t.title,'notes',t.notes,
+            SELECT jsonb_build_object('id',t.id,'creatorId',t.creator_id,'creatorName',(SELECT u.display_name FROM app_users u WHERE u.id=t.creator_id),'title',t.title,'notes',t.notes,
               'dueOn',t.due_on,'completed',t.completed_at IS NOT NULL,'assignees',
               coalesce((SELECT jsonb_agg(jsonb_build_object('id',u.id,'name',u.display_name)
                 ORDER BY lower(u.display_name),u.id) FROM workspace_todo_assignees a JOIN app_users u ON u.id=a.user_id

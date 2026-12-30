@@ -12,11 +12,17 @@ public class TicketAccess {
     public void department(UUID id){var p=CurrentUser.require();if(!CurrentUser.isSuperAdmin(p)&&!p.departmentIds().contains(id))throw ApiException.notFound("Ticket or department");}
     public void ticket(Ticket ticket){
         if(ticket.getDeletedAt()!=null)throw ApiException.notFound("Ticket");
-        var p=CurrentUser.require();if(CurrentUser.isSuperAdmin(p))return;
-        department(ticket.getDepartment().getId());
+        var p=CurrentUser.require();if(CurrentUser.canOverseeTickets(p))return;
         if(!ticket.getDepartment().isActive())throw ApiException.notFound("Ticket");
         var owner=ticket.getAssignedUser();
         if(owner==null||!owner.getId().equals(p.id()))throw ApiException.notFound("Ticket");
+    }
+    public AppUser ticketAssignee(UUID id){
+        if(id==null)return null;
+        var user=users.lockById(id).orElseThrow(()->ApiException.bad("Invalid assignee"));
+        if(!user.isActive()||user.isSystemAdmin()||user.getDeletedAt()!=null)
+            throw ApiException.bad("Choose an active user who is not a Super Admin");
+        return user;
     }
     public AppUser assignee(UUID id,UUID departmentId){
         if(id==null)return null;

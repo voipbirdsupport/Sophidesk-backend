@@ -27,7 +27,7 @@ public class TaskReminderServiceImpl implements TaskReminderService {
     @PreAuthorize("hasRole('SUPER_ADMIN') or (hasAuthority('TICKETS:READ') and hasAuthority('TASKS:READ'))")
     public PageResponse<Reminder> list(boolean dueOnly,int page,int size) {
         var actor=CurrentUser.require();
-        return reminders.list(actor.id(),CurrentUser.isSuperAdmin(actor),actor.departmentIds(),dueOnly,clock.instant(),page,size);
+        return reminders.list(actor.id(),CurrentUser.canOverseeTickets(actor),actor.departmentIds(),dueOnly,clock.instant(),page,size);
     }
     @Transactional
     @PreAuthorize("hasRole('SUPER_ADMIN') or (hasAuthority('TICKETS:READ') and hasAuthority('TASKS:UPDATE'))")
@@ -36,7 +36,7 @@ public class TaskReminderServiceImpl implements TaskReminderService {
         access.ticket(ticket);
         var task=tasks.findByIdAndTicket_Id(taskId,ticketId).orElseThrow(()->ApiException.notFound("Task"));
         var actor=CurrentUser.require();
-        if(!CurrentUser.isSuperAdmin(actor)&&task.getAssignedUser()!=null&&!task.getAssignedUser().getId().equals(actor.id()))
+        if(!CurrentUser.canOverseeTickets(actor)&&task.getAssignedUser()!=null&&!task.getAssignedUser().getId().equals(actor.id()))
             throw ApiException.notFound("Task reminder");
         if(task.getVersion()!=request.version())throw ApiException.conflict("Record changed; reload before updating");
         if(task.getReminderAcknowledgedAt()!=null)return;

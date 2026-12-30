@@ -38,7 +38,11 @@ public class TicketTaskServiceImpl implements TicketTaskService {
     @Transactional @PreAuthorize("hasRole('SUPER_ADMIN') or (hasAuthority('TICKETS:READ') and hasAuthority('TASKS:DELETE'))") public void cancel(UUID ticketId,UUID taskId){mutableTicket(ticketId);var t=require(ticketId,taskId);if(t.getStatus()==TaskStatus.COMPLETED)throw ApiException.conflict("Completed tasks cannot be deleted");t.setStatus(TaskStatus.CANCELLED);audit.record("CANCEL","TASK",taskId);}
     private AppUser taskAssignee(Ticket ticket,UUID requested){
         var actor=com.voipbird.omnicrm.security.CurrentUser.require();
-        if(com.voipbird.omnicrm.security.CurrentUser.isSuperAdmin(actor))return access.assignee(requested,ticket.getDepartment().getId());
+        if(com.voipbird.omnicrm.security.CurrentUser.canOverseeTickets(actor)) {
+            var owner=ticket.getAssignedUser();
+            if(owner!=null&&owner.getId().equals(requested))return owner;
+            return access.assignee(requested,ticket.getDepartment().getId());
+        }
         if(requested!=null&&!requested.equals(actor.id()))throw ApiException.forbidden();
         return ticket.getAssignedUser();
     }

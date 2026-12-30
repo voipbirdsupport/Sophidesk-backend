@@ -27,13 +27,13 @@ public class InboxServiceImpl implements InboxService {
     private final AuditService audit;
     @Transactional(readOnly=true) @PreAuthorize(READ)
     public PageResponse<Conversation> list(Channel channel,TicketStatus status,String search,int page,int size){
-        var p=CurrentUser.require();return inbox.list(CurrentUser.isSuperAdmin(p),p.id(),p.departmentIds(),channel,status,search,page,size);
+        var p=CurrentUser.require();return inbox.list(CurrentUser.canOverseeTickets(p),p.id(),p.departmentIds(),channel,status,search,page,size);
     }
     @Transactional(readOnly=true) @PreAuthorize(READ)
     public PageResponse<Conversation> contact(String raw,int page,int size){
         String phone=com.voipbird.omnicrm.util.PhoneNormalizer.normalize(raw);
         if(phone==null)throw ApiException.bad("Phone is required");
-        var p=CurrentUser.require();return inbox.list(CurrentUser.isSuperAdmin(p),p.id(),p.departmentIds(),null,null,phone,page,size,true);
+        var p=CurrentUser.require();return inbox.list(CurrentUser.canOverseeTickets(p),p.id(),p.departmentIds(),null,null,phone,page,size,true);
     }
     @Transactional(readOnly=true) @PreAuthorize(READ)
     public List<ReplyTarget> targets(UUID ticketId){
@@ -59,7 +59,7 @@ public class InboxServiceImpl implements InboxService {
     @Transactional(readOnly=true) @PreAuthorize(READ)
     public OutboundView outbound(UUID ticketId,UUID messageId){require(ticketId);var m=messages.find(messageId).filter(x->x.ticketId().equals(ticketId)).orElseThrow(()->ApiException.notFound("Outbound message"));return messages.view(m.id());}
     @Transactional(readOnly=true) @PreAuthorize(READ)
-    public PageResponse<PendingEmail> pendingEmail(int page,int size){var p=CurrentUser.require();return inbox.pendingEmail(CurrentUser.isSuperAdmin(p),p.departmentIds(),page,size);}
+    public PageResponse<PendingEmail> pendingEmail(int page,int size){var p=CurrentUser.require();return inbox.pendingEmail(CurrentUser.canOverseeTickets(p),p.departmentIds(),page,size);}
     private OutboundView replay(OutboundMessage m,UUID ticket,UUID actor,Reply r){
         if(!m.ticketId().equals(ticket)||!m.requestedBy().equals(actor)||!m.inboundEventId().equals(r.inboundEventId())||!m.body().equals(r.body()))throw ApiException.conflict("Request ID already used");
         return messages.view(m.id());
