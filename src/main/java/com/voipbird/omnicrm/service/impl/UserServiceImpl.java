@@ -2,6 +2,7 @@ package com.voipbird.omnicrm.service.impl;
 import com.voipbird.omnicrm.dto.IdentityDtos.*;
 import com.voipbird.omnicrm.dto.PageResponse;
 import com.voipbird.omnicrm.exception.ApiException;
+import com.voipbird.omnicrm.security.CurrentUser;
 import com.voipbird.omnicrm.model.*;
 import com.voipbird.omnicrm.repository.*;
 import com.voipbird.omnicrm.service.*;
@@ -34,15 +35,30 @@ public class UserServiceImpl implements UserService {
     }
     @Transactional @PreAuthorize("hasRole('SUPER_ADMIN')")
     public UserView updateAdminRoles(UUID id,UserRoleUpdate request) {
-        var user=users.lockById(id).orElseThrow(()->ApiException.notFound("User"));
-        if(!user.isSystemAdmin()||!user.isActive())throw ApiException.forbidden();
+        var actorId=CurrentUser.require().id();
+        boolean removeSuperAdmin=Boolean.FALSE.equals(request.systemAdmin());
+        if(removeSuperAdmin&&actorId.equals(id))
+            throw ApiException.bad("Another Super Admin must remove your Super Admin access.");
+        // Lock both accounts in the same order so concurrent demotions cannot remove all administrators.
+        var locked=new HashMap<UUID,AppUser>();
+        for(var accountId:new TreeSet<>(List.of(actorId,id))){
+            locked.put(accountId,users.lockById(accountId).orElseThrow(()->ApiException.notFound("User")));
+        }
+        var actor=locked.get(actorId);
+        var user=locked.get(id);
+        if(!actor.isSystemAdmin()||!actor.isActive()||!user.isSystemAdmin()||!user.isActive())
+            throw ApiException.forbidden();
         if(user.getVersion()!=request.version())throw ApiException.conflict("Record changed; reload before updating");
         var selected=activeRoles(request.roleIds());
         user.getRoles().clear();
         user.getRoles().addAll(selected);
+        if(removeSuperAdmin){
+            user.setSystemAdmin(false);
+            user.setTokenVersion(user.getTokenVersion()+1);
+        }
         user.touch();
         users.flush();
-        audit.record("UPDATE_ASSIGNED_ROLES","USER",id);
+        audit.record(removeSuperAdmin?"REMOVE_SUPER_ADMIN":"UPDATE_ASSIGNED_ROLES","USER",id);
         return view(user);
     }
     @Transactional @PreAuthorize("hasRole('SUPER_ADMIN')") public void delete(UUID id){var u=modifiable(id);ensureNoActiveAssignments(id,null);u.setActive(false);u.setDeletedAt(clock.instant());u.setTokenVersion(u.getTokenVersion()+1);u.setExtension(null);u.getRoles().clear();u.getDepartments().clear();users.flush();audit.record("DELETE","USER",id);}
