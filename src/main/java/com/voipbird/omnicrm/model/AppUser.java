@@ -10,6 +10,7 @@ public class AppUser extends BaseEntity {
     @Column(nullable=false,length=150) private String displayName;
     @Column(nullable=false,length=100) private String passwordHash;
     @Column(unique=true,length=8) private String extension;
+    @Column(length=60) private String phone;
     @Column(nullable=false) private boolean active=true;
     @Column(nullable=false) private boolean systemAdmin;
     @Column(nullable=false) private long tokenVersion;
